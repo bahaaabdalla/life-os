@@ -1,6 +1,6 @@
 {
   "name": "life-os",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Life OS — personal day organizer: voice capture, prayer times, azkar, workout, water, sleep. Offline, on-device.",
   "main": "index.js",
   "scripts": {

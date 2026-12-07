@@ -10,7 +10,7 @@ import { QUESTIONS, QUESTION_CATEGORIES } from './data/questions.js';
 import { playExercise, thumbSvg } from './rig.js';
 import { ICON } from './icons.js';
 
-export const VERSION = '1.3.0';
+export const VERSION = '1.4.0';
 
 // ———————————————————————— أدوات ————————————————————————
 const $ = (s, el = document) => el.querySelector(s);

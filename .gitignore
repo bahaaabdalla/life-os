@@ -8,3 +8,7 @@ android/.gradle/
 android/local.properties
 .DS_Store
 .claude/
+
+# خط ثمانية: رخصته بتمنع رفعه على أي سيرفر أو ريبو. بيفضل على جهازك بس.
+www/fonts/thmanyah*
+android/app/src/main/assets/public/fonts/thmanyah*
