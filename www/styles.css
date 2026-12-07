@@ -153,7 +153,7 @@ button.tag { padding: 5px 11px; font-size: 13px; }
 .score-line { display: flex; align-items: center; gap: 16px; }
 .score-big { font-size: 44px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
 .score-big small { font-size: 18px; color: var(--ink-3); }
-.meter { height: 6px; background: var(--line); position: relative; overflow: hidden; }
+.meter { display: block; height: 6px; background: var(--line); position: relative; overflow: hidden; }
 .meter i { position: absolute; inset-block: 0; inset-inline-start: 0; background: var(--sky); display: block; }
 .meter.red i { background: var(--red); }
 
@@ -304,6 +304,31 @@ button.tag { padding: 5px 11px; font-size: 13px; }
 .goal { padding: 16px 0; border-bottom: 1px solid var(--line); display: block; width: 100%; text-align: start; }
 .goal .gt { font-weight: 700; font-size: 17px; display: block; }
 .goal .gw { color: var(--ink-2); font-size: 13.5px; margin: 2px 0 8px; display: block; }
+.goal .g-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.goal .gp { font-weight: 700; color: var(--sky-ink); font-size: 15px; }
+.goal .gw:empty { margin: 0 0 8px; }
+.meter.long i { background: linear-gradient(90deg, var(--sky), var(--sky-ink)); }
+.wins { list-style: none; margin: 0; padding: 0; }
+.wins li { border-bottom: 1px solid var(--line); }
+.wins li button { display: flex; flex-direction: column; gap: 2px; padding: 11px 0 11px; width: 100%; text-align: start; padding-inline-start: 18px; position: relative; }
+.wins li button::before { content: ''; position: absolute; inset-inline-start: 0; top: 17px; width: 8px; height: 8px; background: var(--red); transform: rotate(45deg); }
+.goal-box { border-top: 2px solid var(--ink); padding: 12px 0 14px; margin: 6px 0 10px; }
+.gb-h { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 10px; font-size: 15px; }
+.gb-h .num { font-weight: 700; }
+.inline-add { display: flex; gap: 8px; margin-top: 10px; }
+.inline-add input { flex: 1; min-width: 0; }
+.inline-add input[name="saveAmt"] { flex: 0 0 96px; }
+.inline-add .btn { flex: none; }
+.log { list-style: none; margin: 10px 0 0; padding: 0; }
+.log li { display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
+.log .x { color: var(--ink-3); width: 32px; height: 32px; display: grid; place-items: center; }
+.log .x svg { width: 16px; height: 16px; }
+.ok-dot { width: 8px; height: 8px; background: var(--ok); transform: rotate(45deg); display: block; }
+.have-total { display: flex; align-items: baseline; gap: 10px; }
+.have-total .l { color: var(--ink-3); font-size: 13px; }
+.have-total .v { font-size: 34px; font-weight: 700; color: var(--sky-ink); }
+.acc { display: flex; justify-content: space-between; width: 100%; padding: 14px 0; border-bottom: 1px solid var(--line); font-size: 15.5px; font-weight: 500; }
+.acc:active { background: var(--mist); }
 
 /* ——— الإعدادات ——— */
 .sw-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 13px 0; border-bottom: 1px solid var(--line); }

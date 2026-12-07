@@ -10,7 +10,7 @@ import { QUESTIONS, QUESTION_CATEGORIES } from './data/questions.js';
 import { playExercise, thumbSvg } from './rig.js';
 import { ICON } from './icons.js';
 
-export const VERSION = '1.1.0';
+export const VERSION = '1.2.0';
 
 // ———————————————————————— أدوات ————————————————————————
 const $ = (s, el = document) => el.querySelector(s);
@@ -29,7 +29,7 @@ const ui = {
   view: 'today', filter: 'all', search: '', showDone: false,
   azkarTab: null, wTab: 'today', libCat: 'posture',
   contentCat: 'all', qIndex: null,
-  rec: null, review: null, player: null, sheetStop: null,
+  rec: null, review: null, player: null, sheetStop: null, moneyTab: 'out',
 };
 const SUBVIEWS = ['azkar', 'goals', 'review', 'money', 'sleep', 'content', 'settings'];
 
@@ -533,9 +533,9 @@ function viewMore() {
   const goals = store.get().goals.filter((g) => !g.done).length;
   const items = [
     ['azkar', ICON.beads, 'الأذكار', day.azkarM && day.azkarE ? 'الصباح والمساء تموا النهارده' : 'الصباح والمساء بالعدّاد'],
-    ['goals', ICON.target, 'الأهداف', goals ? `${goals} أهداف شغالة، مربوطة بالمهام` : 'حط هدف واربط بيه مهامك'],
+    ['goals', ICON.target, 'الأهداف', goals ? `${goals} أهداف شغالة · قريب وطويل المدى` : 'هدف قريب وهدف بعيد، حوّش وسجّل إنجازاتك'],
     ['review', ICON.chart, 'مراجعة الأسبوع', 'أرقامك + 3 أسئلة كل جمعة'],
-    ['money', ICON.wallet, 'الفلوس', 'مصاريف الشهر والميزانية'],
+    ['money', ICON.wallet, 'الفلوس', 'الخارج والداخل واللي معاك'],
     ['sleep', ICON.bed, 'النوم', 'معاد نومك وعدد الساعات'],
     ['content', ICON.spark, 'جلسة محتوى', 'سؤال، جاوب بصوتك، يتحفظ فكرة'],
     ['settings', ICON.gear, 'الإعدادات', 'الصلاة، الإشعارات، المواعيد'],
@@ -573,42 +573,106 @@ function viewAzkar() {
 }
 
 // ——— الأهداف ———
+const sumAmt = (arr) => (arr || []).reduce((a, x) => a + (Number(x.amount) || 0), 0);
+const shortDate = (iso) => new Date(iso).toLocaleDateString('ar-EG', { day: 'numeric', month: 'short' });
 function goalStats(g) {
   const tasks = store.get().items.filter((i) => i.type === 'task' && i.goalId === g.id);
-  return { tasks, done: tasks.filter((t) => t.done).length };
+  const saved = sumAmt(g.saved);
+  const target = Number(g.target) || 0;
+  return { tasks, done: tasks.filter((t) => t.done).length, saved, target, wins: (g.wins || []).length };
+}
+function goalProgress(g, st) {
+  if (g.done) return 100;
+  if (st.target) return pct(st.saved, st.target);
+  return pct(st.done, st.tasks.length);
 }
 function viewGoals() {
   const goals = store.get().goals;
   const active = goals.filter((g) => !g.done), done = goals.filter((g) => g.done);
+  const near = active.filter((g) => (g.horizon || 'short') === 'short');
+  const far = active.filter((g) => g.horizon === 'long');
+  const totalSaved = goals.reduce((a, g) => a + sumAmt(g.saved), 0);
+  const now = new Date();
+  const allWins = goals.flatMap((g) => (g.wins || []).map((w) => ({ ...w, goal: g.title, gid: g.id }))).sort((a, b) => new Date(b.at) - new Date(a.at));
+  const monthWins = allWins.filter((w) => new Date(w.at).getMonth() === now.getMonth() && new Date(w.at).getFullYear() === now.getFullYear()).length;
+  const cur = esc(store.settings().currency);
   const row = (g) => {
-    const { tasks, done: d } = goalStats(g);
+    const st = goalStats(g);
+    const p = goalProgress(g, st);
+    const parts = [];
+    if (st.target) parts.push(`حوّشت <b class="ltr">${fmtMoney(st.saved)}</b> من <span class="ltr">${fmtMoney(st.target)}</span>`);
+    else if (st.saved) parts.push(`حوّشت <b class="ltr">${fmtMoney(st.saved)}</b>`);
+    if (st.tasks.length) parts.push(`${st.done} من ${st.tasks.length} مهام`);
+    if (st.wins) parts.push(`${plural(st.wins, 'إنجاز', 'إنجازين', 'إنجازات')}`);
     return `<button class="goal" data-action="goal-open" data-id="${g.id}">
-      <span class="gt">${esc(g.title)}</span>
-      <span class="gw">${g.why ? esc(g.why) : ''}${g.due ? `${g.why ? ' · ' : ''}لحد ${new Date(g.due + 'T00:00:00').toLocaleDateString('ar-EG', { day: 'numeric', month: 'long' })}` : ''}</span>
-      <span class="meter"><i style="width:${g.done ? 100 : pct(d, tasks.length)}%"></i></span>
-      <span class="faint small" style="display:block;margin-top:6px">${tasks.length ? `${d} من ${tasks.length} مهام` : 'لسه مفيش مهام مربوطة'}</span></button>`;
+      <span class="g-head"><span class="gt">${esc(g.title)}</span><span class="gp num">${p}%</span></span>
+      <span class="gw">${g.why ? esc(g.why) : ''}${g.due ? `${g.why ? ' · ' : ''}لحد ${new Date(g.due + 'T00:00:00').toLocaleDateString('ar-EG', { day: 'numeric', month: 'long', year: 'numeric' })}` : ''}</span>
+      <span class="meter ${g.horizon === 'long' ? 'long' : ''}"><i style="width:${p}%"></i></span>
+      <span class="faint small" style="display:block;margin-top:6px">${parts.length ? parts.join(' · ') : 'ابدأ: حوّش أول مبلغ أو سجّل أول خطوة'}</span></button>`;
   };
-  return `${head('الأهداف', 'هدف واضح + مهام صغيرة بتقرّبك منه', backBtn())}
-  <div class="pad"><button class="btn primary block" data-action="goal-new">${ICON.plus} هدف جديد</button></div>
-  <section class="sec" style="border-top:0">
-    ${secTitle('شغالين', active.length ? String(active.length) : '')}
-    ${active.length ? active.map(row).join('') : `<div class="empty"><b>مفيش أهداف لسه</b>مثلاً: "أوصل لـ 3 عملاء ثابتين" أو "أنزل 5 كيلو". اربط بيه المهام من شاشة تعديل المهمة.</div>`}
+  const block = (title, hint, list, emptyTxt) => `<section class="sec">
+    ${secTitle(title, list.length ? String(list.length) : '')}
+    <p class="faint small" style="margin:-6px 0 4px">${hint}</p>
+    ${list.length ? list.map(row).join('') : `<div class="empty">${emptyTxt}</div>`}
+  </section>`;
+  return `${head('الأهداف', 'قريب وبعيد · حوّشت إيه وحققت إيه', backBtn())}
+  <section class="sec band" style="padding-top:18px;border-top:0">
+    <div class="money-top">
+      <div><div class="l">شغالين</div><div class="v">${active.length}</div></div>
+      <div><div class="l">حوّشت للأهداف</div><div class="v" style="color:var(--sky-ink)">${fmtMoney(totalSaved)}</div></div>
+      <div><div class="l">إنجازات الشهر</div><div class="v" style="color:var(--ok)">${monthWins}</div></div>
+    </div>
+    <button class="btn primary block" style="margin-top:16px" data-action="goal-new">${ICON.plus} هدف جديد</button>
   </section>
-  ${done.length ? `<section class="sec">${secTitle('اتحققت', String(done.length))}${done.map(row).join('')}</section>` : ''}`;
+  ${block('هدف قريب', 'خلال الشهور الجاية، حاجة تقدر تلمسها قريب', near, '<b>مفيش هدف قريب</b>مثلاً: "أجيب لابتوب جديد" أو "3 عملاء ثابتين قبل آخر الشهر".')}
+  ${block('طويل المدى', 'سنة وأكتر، اللي بتبني عليه', far, '<b>مفيش هدف طويل لسه</b>مثلاً: "شقة" أو "وكالة صغيرة باسمي".')}
+  ${allWins.length ? `<section class="sec">${secTitle('سجل الإنجازات', String(allWins.length))}
+    <ul class="wins">${allWins.slice(0, 8).map((w) => `<li><button data-action="goal-open" data-id="${w.gid}"><span>${esc(w.text)}</span><span class="faint small">${esc(w.goal)} · ${shortDate(w.at)}</span></button></li>`).join('')}</ul></section>` : ''}
+  ${done.length ? `<section class="sec">${secTitle('اتحققت', String(done.length))}${done.map(row).join('')}</section>` : ''}
+  <p class="faint small pad" style="text-align:center">المبالغ بـ ${cur}. التحويش هنا تجنيب، الفلوس بتفضل في حسابك وبتظهر في "معايا".</p>`;
 }
-function goalSheet(id) {
-  const g = id ? store.get().goals.find((x) => x.id === id) : { title: '', why: '', due: '' };
+function goalSheet(id, opts = {}) {
+  const g = id ? store.get().goals.find((x) => x.id === id) : { title: '', why: '', due: '', horizon: opts.horizon || 'short', target: '' };
   if (!g) return;
-  const st = id ? goalStats(g) : { tasks: [] };
+  const st = id ? goalStats(g) : { tasks: [], saved: 0, target: 0 };
+  const hz = g.horizon || 'short';
+  const saved = [...(g.saved || [])].reverse();
+  const wins = [...(g.wins || [])].reverse();
+  const xBtn = (act, eid) => `<button type="button" class="x" data-action="${act}" data-id="${id}" data-e="${eid}" aria-label="مسح">${ICON.trash}</button>`;
   openSheet(`<h3>${id ? 'الهدف' : 'هدف جديد'}</h3>
     <form data-form="goal" data-id="${id || ''}">
-      <div class="field"><label>الهدف</label><input name="title" value="${esc(g.title)}" placeholder="أوصل لـ 3 عملاء ثابتين" required /></div>
-      <div class="field"><label>ليه مهم ليك؟</label><input name="why" value="${esc(g.why)}" placeholder="عشان ميبقاش في شهر من غير دخل" /></div>
-      <div class="field"><label>لحد إمتى؟ (اختياري)</label><input name="due" type="date" value="${esc(g.due || '')}" /></div>
-      ${id ? `<div class="field"><label>المهام المربوطة (${st.tasks.length})</label>${st.tasks.length ? st.tasks.map(rowHtml).join('') : '<p class="faint small" style="margin:0">من شاشة تعديل أي مهمة، اختار الهدف ده.</p>'}</div>
+      <div class="seg" style="padding-inline:0;margin-bottom:12px">${[['short', 'قريب'], ['long', 'طويل المدى']].map(([k, l]) => `<button type="button" class="${hz === k ? 'on' : ''}" data-action="goal-horizon" data-k="${k}">${l}</button>`).join('')}</div>
+      <input type="hidden" name="horizon" value="${hz}" />
+      <div class="field"><label>الهدف</label><input name="title" value="${esc(g.title)}" placeholder="${hz === 'long' ? 'شقة باسمي' : 'لابتوب جديد للشغل'}" required /></div>
+      <div class="field"><label>ليه مهم ليك؟</label><input name="why" value="${esc(g.why || '')}" placeholder="عشان أشتغل أسرع وآخد مشاريع أكبر" /></div>
+      <div class="two">
+        <div class="field"><label>المبلغ المطلوب (لو فيه)</label><input name="target" type="number" step="1" min="0" inputmode="decimal" value="${g.target || ''}" placeholder="0" /></div>
+        <div class="field"><label>لحد إمتى؟</label><input name="due" type="date" value="${esc(g.due || '')}" /></div>
+      </div>
+      ${id ? `
+      <div class="goal-box">
+        <div class="gb-h"><b>حوّشت إيه</b><span class="num"><span class="ltr">${fmtMoney(st.saved)}</span>${st.target ? ` <span class="faint">من <span class="ltr">${fmtMoney(st.target)}</span></span>` : ''}</span></div>
+        ${st.target ? `<div class="meter"><i style="width:${pct(st.saved, st.target)}%"></i></div>${st.saved < st.target && g.due ? `<p class="faint small" style="margin:6px 0 0">${perMonthHint(st.target - st.saved, g.due)}</p>` : ''}` : ''}
+        <div class="inline-add"><input name="saveAmt" type="number" step="1" inputmode="decimal" placeholder="المبلغ" /><input name="saveNote" placeholder="منين؟ (اختياري)" /><button type="button" class="btn" data-action="goal-save" data-id="${id}">حوّش</button></div>
+        ${saved.length ? `<ul class="log">${saved.slice(0, 12).map((x) => `<li><span class="ltr num ${x.amount < 0 ? 'overdue' : ''}">${x.amount < 0 ? '−' : '+'}${fmtMoney(Math.abs(x.amount))}</span><span class="muted">${esc(x.note || '')}</span><span class="faint small">${shortDate(x.at)}</span>${xBtn('goal-save-del', x.id)}</li>`).join('')}</ul>` : ''}
+        <p class="faint small" style="margin:6px 0 0">سحبت منه؟ اكتب المبلغ بالسالب، مثلاً -500</p>
+      </div>
+      <div class="goal-box">
+        <div class="gb-h"><b>حققت إيه</b><span class="num">${wins.length}</span></div>
+        <div class="inline-add"><input name="winText" placeholder="مثلاً: قفلت أول عميل" /><button type="button" class="btn" data-action="goal-win" data-id="${id}">سجّل</button></div>
+        ${wins.length ? `<ul class="log">${wins.slice(0, 20).map((w) => `<li><span class="ok-dot"></span><span>${esc(w.text)}</span><span class="faint small">${shortDate(w.at)}</span>${xBtn('goal-win-del', w.id)}</li>`).join('')}</ul>` : ''}
+      </div>
+      <div class="field"><label>المهام المربوطة (${st.tasks.length})</label>${st.tasks.length ? st.tasks.map(rowHtml).join('') : '<p class="faint small" style="margin:0">من شاشة تعديل أي مهمة، اختار الهدف ده.</p>'}</div>
       <div class="field"><label>مهمة جديدة للهدف ده</label><input name="newTask" placeholder="مثلاً: ابعت عرض لـ 5 محلات" /></div>` : ''}
       <div class="btn-row">${id ? `<button type="button" class="btn danger" data-action="goal-del" data-id="${id}">${ICON.trash}</button><button type="button" class="btn" data-action="goal-toggle" data-id="${id}">${g.done ? 'رجّعه شغال' : 'اتحقق'}</button>` : ''}<button class="btn primary">حفظ</button></div>
-    </form>`);
+    </form>`, { full: !!id });
+}
+function perMonthHint(left, due) {
+  const end = new Date(due + 'T00:00:00');
+  const months = (end.getFullYear() - new Date().getFullYear()) * 12 + end.getMonth() - new Date().getMonth();
+  if (end < new Date()) return `المعاد عدّى. فاضل ${fmtMoney(left)}`;
+  const m = Math.max(1, months);
+  return `عشان توصل في المعاد: حوالي <span class="ltr">${fmtMoney(Math.ceil(left / m))}</span> كل شهر (${plural(m, 'شهر', 'شهرين', 'شهور')})`;
 }
 
 // ——— مراجعة الأسبوع ———
@@ -659,38 +723,130 @@ function viewReview() {
 }
 
 // ——— الفلوس ———
+const isMoney = (i) => i.type === 'expense' || i.type === 'income';
+function accounts() {
+  const a = store.get().accounts;
+  return a && a.length ? a : [{ id: 'cash', name: 'كاش', opening: 0 }];
+}
+function accountBalances() {
+  const accs = accounts();
+  const firstId = accs[0].id;
+  const bal = Object.fromEntries(accs.map((a) => [a.id, Number(a.opening) || 0]));
+  store.get().items.filter(isMoney).forEach((i) => {
+    const id = bal[i.accountId] != null ? i.accountId : firstId;
+    bal[id] += (i.type === 'income' ? 1 : -1) * (Number(i.amount) || 0);
+  });
+  return accs.map((a) => ({ ...a, balance: bal[a.id] }));
+}
+function monthItems(offset = 0) {
+  const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() + offset);
+  return store.get().items.filter((i) => isMoney(i) && new Date(i.createdAt).getMonth() === d.getMonth() && new Date(i.createdAt).getFullYear() === d.getFullYear());
+}
+function catBars(list, emptyTxt) {
+  const by = {};
+  list.forEach((i) => { const c = i.category || (i.type === 'income' ? 'دخل' : 'متفرقات'); by[c] = (by[c] || 0) + (Number(i.amount) || 0); });
+  const cats = Object.entries(by).sort((a, b) => b[1] - a[1]);
+  const max = cats[0]?.[1] || 1;
+  return cats.length ? cats.map(([c, v]) => `<div class="cat-bar"><span>${esc(c)}</span><span class="ltr num">${fmtMoney(v)}</span><div class="meter"><i style="width:${pct(v, max)}%"></i></div></div>`).join('') : `<p class="muted small" style="margin:0">${emptyTxt}</p>`;
+}
 function viewMoney() {
   const s = store.settings();
-  const all = store.get().items;
+  const tab = ui.moneyTab || 'out';
   const now = new Date();
-  const month = all.filter((i) => (i.type === 'expense' || i.type === 'income') && new Date(i.createdAt).getMonth() === now.getMonth() && new Date(i.createdAt).getFullYear() === now.getFullYear());
-  const spent = month.filter((i) => i.type === 'expense').reduce((a, i) => a + (Number(i.amount) || 0), 0);
-  const income = month.filter((i) => i.type === 'income').reduce((a, i) => a + (Number(i.amount) || 0), 0);
-  const today = month.filter((i) => i.type === 'expense' && sameDay(new Date(i.createdAt), now)).reduce((a, i) => a + (Number(i.amount) || 0), 0);
-  const byCat = {};
-  month.filter((i) => i.type === 'expense').forEach((i) => { const c = i.category || 'متفرقات'; byCat[c] = (byCat[c] || 0) + (Number(i.amount) || 0); });
-  const cats = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
-  const max = cats[0]?.[1] || 1;
-  const budget = Number(s.budget) || 0;
-  const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-  const left = budget - spent;
-  const perDay = budget ? left / Math.max(1, daysInMonth - now.getDate() + 1) : 0;
-  return `${head('الفلوس', now.toLocaleDateString('ar-EG', { month: 'long', year: 'numeric' }) + ' · ' + esc(s.currency), backBtn())}
-  <section class="sec band" style="padding-top:18px">
+  const month = monthItems(0), last = monthItems(-1);
+  const outs = month.filter((i) => i.type === 'expense'), ins = month.filter((i) => i.type === 'income');
+  const spent = sumAmt(outs), income = sumAmt(ins);
+  const net = income - spent;
+  const seg = `<div class="seg">${[['out', 'الخارج'], ['in', 'الداخل'], ['have', 'معايا']].map(([k, l]) => `<button class="${tab === k ? 'on' : ''}" data-action="money-tab" data-k="${k}">${l}</button>`).join('')}</div>`;
+  const top = `<section class="sec band" style="padding-top:18px">
     <div class="money-top">
-      <div><div class="l">صرفت</div><div class="v" style="color:var(--red-ink)">${fmtMoney(spent)}</div></div>
-      <div><div class="l">دخل</div><div class="v" style="color:var(--ok)">${fmtMoney(income)}</div></div>
-      <div><div class="l">النهارده</div><div class="v">${fmtMoney(today)}</div></div>
+      <div><div class="l">الخارج</div><div class="v" style="color:var(--red-ink)">${fmtMoney(spent)}</div></div>
+      <div><div class="l">الداخل</div><div class="v" style="color:var(--ok)">${fmtMoney(income)}</div></div>
+      <div><div class="l">الفرق</div><div class="v" style="color:var(--${net < 0 ? 'red-ink' : 'sky-ink'})">${net < 0 ? '−' : ''}${fmtMoney(Math.abs(net))}</div></div>
     </div>
-    ${budget ? `<div style="margin-top:16px"><div class="cat-bar"><span>الميزانية ${fmtMoney(budget)}</span><span class="${left < 0 ? 'overdue' : 'muted'}">${left < 0 ? 'عدّيت بـ ' + fmtMoney(-left) : 'فاضل ' + fmtMoney(left)}</span><div class="meter ${spent > budget ? 'red' : ''}"><i style="width:${pct(spent, budget)}%"></i></div></div>
-      ${left > 0 ? `<div class="faint small">تقدر تصرف حوالي <span class="ltr">${fmtMoney(Math.floor(perDay))}</span> في اليوم لآخر الشهر</div>` : ''}</div>`
-      : `<div style="margin-top:14px"><button class="link" data-action="set-budget">حط ميزانية للشهر</button></div>`}
-  </section>
-  <section class="sec">
-    ${secTitle('على إيه', budget ? '<button class="link" data-action="set-budget">غيّر الميزانية</button>' : '')}
-    ${cats.length ? cats.map(([c, v]) => `<div class="cat-bar"><span>${esc(c)}</span><span class="ltr num">${fmtMoney(v)}</span><div class="meter"><i style="width:${pct(v, max)}%"></i></div></div>`).join('') : '<p class="muted small" style="margin:0">قول "صرفت 50 على أكل" من المايك وهيتسجل هنا لوحده.</p>'}
-  </section>
-  ${month.length ? `<section class="sec">${secTitle('الحركات', String(month.length))}${month.slice(0, 80).map(rowHtml).join('')}</section>` : ''}`;
+    <div class="btn-row" style="margin-top:14px"><button class="btn" data-action="money-add" data-k="income">${ICON.plus} دخل</button><button class="btn primary" data-action="money-add" data-k="expense">${ICON.plus} مصروف</button></div>
+  </section>`;
+  let body = '';
+  if (tab === 'out') {
+    const today = sumAmt(outs.filter((i) => sameDay(new Date(i.createdAt), now)));
+    const lastSpent = sumAmt(last.filter((i) => i.type === 'expense'));
+    const budget = Number(s.budget) || 0;
+    const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+    const left = budget - spent;
+    const perDay = budget ? left / Math.max(1, daysInMonth - now.getDate() + 1) : 0;
+    body = `<section class="sec">
+      ${secTitle('الميزانية', `<button class="link" data-action="set-budget">${budget ? 'غيّر' : 'حط ميزانية'}</button>`)}
+      ${budget ? `<div class="cat-bar"><span>${fmtMoney(spent)} من ${fmtMoney(budget)}</span><span class="${left < 0 ? 'overdue' : 'muted'}">${left < 0 ? 'عدّيت بـ ' + fmtMoney(-left) : 'فاضل ' + fmtMoney(left)}</span><div class="meter ${spent > budget ? 'red' : ''}"><i style="width:${pct(spent, budget)}%"></i></div></div>
+        ${left > 0 ? `<p class="faint small" style="margin:0">تقدر تصرف حوالي <span class="ltr">${fmtMoney(Math.floor(perDay))}</span> في اليوم لآخر الشهر</p>` : ''}`
+        : '<p class="muted small" style="margin:0">حط سقف للشهر، والتطبيق يقولك تصرف كام في اليوم.</p>'}
+      <p class="faint small" style="margin:10px 0 0">النهارده: <span class="ltr">${fmtMoney(today)}</span>${lastSpent ? ` · الشهر اللي فات كله: <span class="ltr">${fmtMoney(lastSpent)}</span>` : ''}</p>
+    </section>
+    <section class="sec">${secTitle('على إيه')}${catBars(outs, 'قول "صرفت 50 على أكل" من المايك، أو دوس "مصروف" فوق.')}</section>
+    ${outs.length ? `<section class="sec">${secTitle('المصاريف', String(outs.length))}${outs.slice(0, 80).map(rowHtml).join('')}</section>` : ''}`;
+  } else if (tab === 'in') {
+    const lastIn = sumAmt(last.filter((i) => i.type === 'income'));
+    const saveRate = income ? Math.round((net / income) * 100) : null;
+    body = `<section class="sec">
+      ${secTitle('الشهر ده')}
+      <div class="habits">
+        <div class="habit" style="min-height:84px"><span class="hl">دخل الشهر</span><span class="hv num ltr">${fmtMoney(income)}</span>${lastIn ? `<span class="faint small">الشهر اللي فات ${fmtMoney(lastIn)}</span>` : ''}</div>
+        <div class="habit" style="min-height:84px"><span class="hl">فضل منه</span><span class="hv num">${saveRate == null ? '—' : saveRate + '%'}</span><span class="faint small">${saveRate == null ? 'سجّل دخلك الأول' : saveRate >= 20 ? 'ممتاز، كمّل' : saveRate >= 0 ? 'حاول توصل 20%' : 'صرفت أكتر من دخلك'}</span></div>
+      </div>
+    </section>
+    <section class="sec">${secTitle('منين')}${catBars(ins, 'قول "قبضت 3000 من عميل" من المايك، أو دوس "دخل" فوق.')}</section>
+    ${ins.length ? `<section class="sec">${secTitle('الدخل', String(ins.length))}${ins.slice(0, 80).map(rowHtml).join('')}</section>` : ''}`;
+  } else {
+    const accs = accountBalances();
+    const total = accs.reduce((a, x) => a + x.balance, 0);
+    const goals = store.get().goals.filter((g) => !g.done);
+    const earmarked = goals.reduce((a, g) => a + sumAmt(g.saved), 0);
+    const free = total - earmarked;
+    body = `<section class="sec">
+      <div class="have-total"><span class="l">معاك كله</span><span class="v ltr num">${fmtMoney(total)}</span><span class="faint small">${esc(s.currency)}</span></div>
+      ${earmarked ? `<div class="cat-bar" style="margin-top:12px"><span>محوّش للأهداف</span><span class="ltr num">${fmtMoney(earmarked)}</span><div class="meter"><i style="width:${pct(Math.max(0, earmarked), Math.max(total, earmarked, 1))}%"></i></div></div>
+      <div class="cat-bar"><span><b>متاح تصرف منه</b></span><span class="ltr num ${free < 0 ? 'overdue' : ''}"><b>${fmtMoney(free)}</b></span></div>` : ''}
+    </section>
+    <section class="sec">
+      ${secTitle('فين الفلوس', `<button class="link" data-action="acc-new">+ مكان</button>`)}
+      ${accs.map((a) => `<button class="acc" data-action="acc-open" data-id="${a.id}"><span>${esc(a.name)}</span><span class="ltr num ${a.balance < 0 ? 'overdue' : ''}">${a.balance < 0 ? '−' : ''}${fmtMoney(Math.abs(a.balance))}</span></button>`).join('')}
+      <p class="faint small" style="margin:10px 0 0">الرصيد = اللي بدأت بيه + الداخل − الخارج. لو مش مظبوط، افتح المكان واكتب الرصيد الحقيقي.</p>
+    </section>
+    ${goals.length ? `<section class="sec">${secTitle('التحويش للأهداف')}${goals.map((g) => { const st = goalStats(g); return `<button class="cat-bar" style="width:100%;text-align:start" data-action="goal-open" data-id="${g.id}"><span>${esc(g.title)} <span class="faint small">${g.horizon === 'long' ? 'طويل' : 'قريب'}</span></span><span class="ltr num">${fmtMoney(st.saved)}${st.target ? ' / ' + fmtMoney(st.target) : ''}</span>${st.target ? `<div class="meter"><i style="width:${pct(st.saved, st.target)}%"></i></div>` : ''}</button>`; }).join('')}</section>` : ''}`;
+  }
+  return `${head('الفلوس', now.toLocaleDateString('ar-EG', { month: 'long', year: 'numeric' }) + ' · ' + esc(s.currency), backBtn())}
+  ${seg}${top}${body}`;
+}
+function moneySheet(type) {
+  const accs = accounts();
+  const isOut = type === 'expense';
+  const cats = isOut ? ['أكل', 'مواصلات', 'بيت', 'فواتير', 'شغل', 'صحة', 'خروج', 'متفرقات'] : ['شغل', 'عميل', 'مرتب', 'هدية', 'متفرقات'];
+  openSheet(`<h3>${isOut ? 'مصروف' : 'دخل'}</h3>
+    <form data-form="money" data-type="${type}">
+      <div class="field"><label>المبلغ</label><input name="amount" type="number" step="0.01" min="0" inputmode="decimal" required autofocus /></div>
+      <div class="field"><label>${isOut ? 'على إيه؟' : 'منين؟'}</label><input name="text" placeholder="${isOut ? 'غدا مع الشغل' : 'دفعة من عميل'}" /></div>
+      <div class="field"><label>التصنيف</label><div class="chips">${cats.map((c, i) => `<button type="button" class="chip ${i === 0 ? 'on' : ''}" data-action="pick-chip" data-k="${c}">${c}</button>`).join('')}</div><input type="hidden" name="category" value="${cats[0]}" /></div>
+      ${accs.length > 1 ? `<div class="field"><label>${isOut ? 'دفعت من' : 'دخل على'}</label><select name="accountId">${accs.map((a) => `<option value="${a.id}">${esc(a.name)}</option>`).join('')}</select></div>` : ''}
+      <div class="field"><label>اليوم</label><input name="date" type="date" value="${todayKey()}" /></div>
+      <div class="btn-row"><button class="btn primary">حفظ</button></div>
+    </form>`);
+}
+function accountSheet(id) {
+  const a = id ? accountBalances().find((x) => x.id === id) : { name: '', opening: 0, balance: 0 };
+  if (!a) return;
+  openSheet(`<h3>${id ? esc(a.name) : 'مكان جديد للفلوس'}</h3>
+    <form data-form="account" data-id="${id || ''}">
+      <div class="field"><label>الاسم</label><input name="name" value="${esc(a.name)}" placeholder="محفظة، بنك، فودافون كاش" required /></div>
+      <div class="field"><label>${id ? 'الرصيد الحقيقي دلوقتي' : 'فيه كام دلوقتي؟'}</label><input name="balance" type="number" step="0.01" inputmode="decimal" value="${id ? a.balance : ''}" /></div>
+      <div class="btn-row">${id && accounts().length > 1 ? `<button type="button" class="btn danger" data-action="acc-del" data-id="${id}">${ICON.trash}</button>` : ''}<button class="btn primary">حفظ</button></div>
+    </form>`);
+}
+function budgetSheet() {
+  openSheet(`<h3>ميزانية الشهر</h3>
+    <form data-form="budget">
+      <div class="field"><label>أقصى حاجة تصرفها في الشهر (${esc(store.settings().currency)})</label><input name="budget" type="number" step="1" min="0" inputmode="decimal" value="${store.settings().budget || ''}" autofocus /></div>
+      <p class="faint small">سيبها فاضية لو مش عايز ميزانية.</p>
+      <div class="btn-row"><button class="btn primary">حفظ</button></div>
+    </form>`);
 }
 
 // ——— النوم ———
@@ -979,6 +1135,7 @@ function openEdit(id) {
     <div class="two ${money ? '' : 'hidden'}" data-show="money">
       <div class="field"><label>المبلغ</label><input type="number" step="0.01" name="amount" value="${it.amount ?? ''}" /></div>
       <div class="field"><label>التصنيف</label><input name="category" value="${esc(it.category || '')}" /></div>
+      ${accounts().length > 1 ? `<div class="field" style="grid-column:1/-1"><label>الحساب</label><select name="accountId">${accounts().map((a) => `<option value="${a.id}" ${(it.accountId || accounts()[0].id) === a.id ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></div>` : ''}
     </div>
     <div class="btn-row"><button type="button" class="btn danger" data-action="delete" data-id="${id}">${ICON.trash} مسح</button><button class="btn primary">حفظ</button></div>
     <p class="faint small" style="text-align:center">اتسجلت ${new Date(it.createdAt).toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short' })}</p>
@@ -1096,6 +1253,25 @@ const actions = {
   'sleep-undo': () => { if (!confirm('تمسح آخر ليلة متسجلة؟')) return; store.mutate((s) => { s.sleep.pop(); }); render(); },
   // الأهداف
   'goal-new': () => goalSheet(null),
+  'goal-horizon': (el) => {
+    const f = el.closest('form'); f.horizon.value = el.dataset.k;
+    el.parentElement.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === el));
+  },
+  'goal-save': (el) => {
+    const f = el.closest('form'); const n = Number(f.saveAmt.value);
+    if (!n) return toast('اكتب المبلغ');
+    const note = f.saveNote.value.trim();
+    store.mutate((s) => { const g = s.goals.find((x) => x.id === el.dataset.id); (g.saved ||= []).push({ id: uid(), amount: n, note, at: new Date().toISOString() }); });
+    goalSheet(el.dataset.id); render(); toast(n > 0 ? `حوّشت ${fmtMoney(n)}` : `سحبت ${fmtMoney(-n)}`);
+  },
+  'goal-win': (el) => {
+    const f = el.closest('form'); const text = f.winText.value.trim();
+    if (!text) return toast('اكتب حققت إيه');
+    store.mutate((s) => { const g = s.goals.find((x) => x.id === el.dataset.id); (g.wins ||= []).push({ id: uid(), text, at: new Date().toISOString() }); });
+    goalSheet(el.dataset.id); render(); toast('برافو! اتسجل');
+  },
+  'goal-save-del': (el) => { store.mutate((s) => { const g = s.goals.find((x) => x.id === el.dataset.id); g.saved = (g.saved || []).filter((x) => x.id !== el.dataset.e); }); goalSheet(el.dataset.id); render(); },
+  'goal-win-del': (el) => { store.mutate((s) => { const g = s.goals.find((x) => x.id === el.dataset.id); g.wins = (g.wins || []).filter((x) => x.id !== el.dataset.e); }); goalSheet(el.dataset.id); render(); },
   'goal-open': (el) => goalSheet(el.dataset.id),
   'goal-toggle': (el) => { store.mutate((s) => { const g = s.goals.find((x) => x.id === el.dataset.id); if (g) g.done = !g.done; }); closeSheet(); render(); toast('اتحدّث الهدف'); },
   'goal-del': (el) => {
@@ -1113,11 +1289,22 @@ const actions = {
     store.addItems(lines.map((text) => ({ type: 'task', text, star: false, source: 'review' })));
     render(); toast(`اتعمل ${plural(lines.length, 'مهمة', 'مهمتين', 'مهام')}`);
   },
-  'set-budget': () => {
-    const v = prompt('ميزانية الشهر كام؟', store.settings().budget || '');
-    if (v == null) return;
-    const n = Number(String(v).replace(/[^\d.]/g, ''));
-    store.updateSettings({ budget: isNaN(n) ? 0 : n }); render();
+  'set-budget': () => budgetSheet(),
+  'money-tab': (el) => { ui.moneyTab = el.dataset.k; render(); },
+  'money-add': (el) => moneySheet(el.dataset.k),
+  'pick-chip': (el) => {
+    const box = el.parentElement; box.querySelectorAll('.chip').forEach((c) => c.classList.toggle('on', c === el));
+    box.parentElement.querySelector('input[name="category"]').value = el.dataset.k;
+  },
+  'acc-new': () => accountSheet(null),
+  'acc-open': (el) => accountSheet(el.dataset.id),
+  'acc-del': (el) => {
+    const id = el.dataset.id; const accs = accounts();
+    if (accs.length < 2) return;
+    const to = accs.find((a) => a.id !== id);
+    if (!confirm(`تمسح المكان ده؟ حركاته هتتنقل لـ "${to.name}".`)) return;
+    store.mutate((s) => { s.accounts = accs.filter((a) => a.id !== id); s.items.forEach((i) => { if (i.accountId === id) i.accountId = to.id; }); });
+    closeSheet(); render(); toast('اتمسح');
   },
   // المحتوى
   'content-cat': (el) => { ui.contentCat = el.dataset.k; ui.qIndex = null; render(); },
@@ -1223,6 +1410,11 @@ document.addEventListener('click', (e) => {
 });
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.matches('[data-action="edit"]')) actions.edit(e.target);
+  if (e.key === 'Enter' && e.target.matches('input[name="saveAmt"],input[name="saveNote"],input[name="winText"]')) {
+    e.preventDefault();
+    const btn = e.target.closest('.inline-add').querySelector('button');
+    actions[btn.dataset.action](btn);
+  }
 });
 $('#backdrop').addEventListener('click', () => { if (ui.player && !ui.player.done) return; ui.review = null; closeSheet(); if (ui.view === 'workout') render(); });
 
@@ -1251,13 +1443,43 @@ document.addEventListener('submit', (e) => {
     if (type === 'expense' || type === 'income') {
       patch.amount = f.amount.value === '' ? null : Number(f.amount.value);
       patch.category = f.category.value.trim() || (type === 'expense' ? expenseCategory(normalize(patch.text)) : 'دخل');
+      if (f.accountId) patch.accountId = f.accountId.value;
     }
     store.updateItem(id, patch);
     closeSheet(); render(); resyncSoon(); toast('اتعدّل');
+  } else if (kind === 'money') {
+    const amount = Number(f.amount.value); if (!amount || amount < 0) return toast('اكتب مبلغ صحيح');
+    const type = f.dataset.type;
+    const category = f.category.value || 'متفرقات';
+    const it = { type, amount, category, text: f.text.value.trim() || category, source: 'form' };
+    if (f.accountId) it.accountId = f.accountId.value;
+    const [made] = store.addItems([it]);
+    if (f.date.value && f.date.value !== todayKey()) {
+      const d = new Date(f.date.value + 'T12:00:00');
+      store.updateItem(made.id, { createdAt: d.toISOString() });
+    }
+    ui.moneyTab = type === 'income' ? 'in' : 'out';
+    closeSheet(); render(); toast(type === 'income' ? 'الدخل اتسجل' : 'المصروف اتسجل', () => { store.removeItem(made.id); render(); });
+  } else if (kind === 'account') {
+    const name = f.name.value.trim(); if (!name) return;
+    const id = f.dataset.id;
+    const want = f.balance.value === '' ? null : Number(f.balance.value);
+    store.mutate((s) => {
+      if (!s.accounts || !s.accounts.length) s.accounts = accounts();
+      if (id) {
+        const a = s.accounts.find((x) => x.id === id); a.name = name;
+        if (want != null) { const cur = accountBalances().find((x) => x.id === id).balance; a.opening = (Number(a.opening) || 0) + (want - cur); }
+      } else s.accounts.push({ id: uid(), name, opening: want || 0 });
+    });
+    ui.moneyTab = 'have'; closeSheet(); render(); toast('اتحفظ');
+  } else if (kind === 'budget') {
+    const n = Number(f.budget.value);
+    store.updateSettings({ budget: isNaN(n) || n < 0 ? 0 : n });
+    closeSheet(); render(); toast('الميزانية اتحفظت');
   } else if (kind === 'goal') {
     const title = f.title.value.trim(); if (!title) return;
     const id = f.dataset.id;
-    const data = { title, why: f.why.value.trim(), due: f.due.value || '' };
+    const data = { title, why: f.why.value.trim(), due: f.due.value || '', horizon: f.horizon.value === 'long' ? 'long' : 'short', target: Number(f.target.value) || 0 };
     let gid = id;
     store.mutate((s) => {
       if (id) Object.assign(s.goals.find((x) => x.id === id), data);

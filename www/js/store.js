@@ -22,7 +22,7 @@ export const DEFAULT_SETTINGS = {
 };
 
 function fresh() {
-  return { version: 1, settings: structuredClone(DEFAULT_SETTINGS), items: [], days: {}, customQuestions: [], goals: [], sleep: [], reviews: {} };
+  return { version: 1, settings: structuredClone(DEFAULT_SETTINGS), items: [], days: {}, customQuestions: [], goals: [], sleep: [], reviews: {}, accounts: [{ id: 'cash', name: 'كاش', opening: 0 }] };
 }
 
 function deepMerge(base, extra) {
@@ -43,7 +43,7 @@ function load() {
     if (!raw) return fresh();
     const parsed = JSON.parse(raw);
     const f = fresh();
-    return { ...f, ...parsed, settings: deepMerge(f.settings, parsed.settings), items: parsed.items || [], days: parsed.days || {}, goals: parsed.goals || [], sleep: parsed.sleep || [], reviews: parsed.reviews || {} };
+    return { ...f, ...parsed, settings: deepMerge(f.settings, parsed.settings), items: parsed.items || [], days: parsed.days || {}, goals: parsed.goals || [], sleep: parsed.sleep || [], reviews: parsed.reviews || {}, accounts: parsed.accounts?.length ? parsed.accounts : f.accounts };
   } catch (e) {
     console.error('load failed', e);
     // نحتفظ بنسخة من البيانات البايظة بدل ما نمسحها
