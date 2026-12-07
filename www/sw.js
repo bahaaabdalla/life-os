@@ -1,5 +1,5 @@
 // Service worker: يخلي النسخة الويب تشتغل من غير إنترنت.
-const CACHE = 'lifeos-v1.2.0';
+const CACHE = 'lifeos-v1.3.0';
 const ASSETS = [
   './', './index.html', './styles.css', './manifest.webmanifest',
   './js/app.js', './js/store.js', './js/parser.js', './js/prayer.js', './js/schedule.js', './js/notify.js', './js/voice.js',

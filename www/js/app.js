@@ -10,7 +10,7 @@ import { QUESTIONS, QUESTION_CATEGORIES } from './data/questions.js';
 import { playExercise, thumbSvg } from './rig.js';
 import { ICON } from './icons.js';
 
-export const VERSION = '1.2.0';
+export const VERSION = '1.3.0';
 
 // ———————————————————————— أدوات ————————————————————————
 const $ = (s, el = document) => el.querySelector(s);
@@ -34,10 +34,17 @@ const ui = {
 const SUBVIEWS = ['azkar', 'goals', 'review', 'money', 'sleep', 'content', 'settings'];
 
 // ———————————————————————— التنقل ————————————————————————
+let enterTimer;
 function go(view) {
   ui.view = view;
   closeSheet();
+  const app = $('#app');
+  app.classList.remove('enter');
   render();
+  void app.offsetWidth; // يعيد تشغيل أنيميشن الدخول
+  app.classList.add('enter');
+  clearTimeout(enterTimer);
+  enterTimer = setTimeout(() => app.classList.remove('enter'), 1100);
   window.scrollTo({ top: 0 });
 }
 
@@ -51,6 +58,15 @@ function renderNav() {
     b.setAttribute('aria-current', active === v ? 'page' : 'false');
   });
   $('.nav .fab').innerHTML = ICON.mic;
+  // النقطة السايلة ورا التاب المختار (الفاب في النص رقم 2)
+  const inner = $('.nav-inner');
+  let blob = inner.querySelector('.nav-blob');
+  if (!blob) { blob = document.createElement('i'); blob.className = 'nav-blob'; inner.prepend(blob); }
+  const idx = { today: 0, tasks: 1, workout: 3, more: 4 }[active] ?? 0;
+  if (inner.style.getPropertyValue('--i') !== String(idx)) {
+    if (inner.style.getPropertyValue('--i') !== '') { inner.classList.add('moving'); setTimeout(() => inner.classList.remove('moving'), 180); }
+    inner.style.setProperty('--i', idx);
+  }
 }
 
 function render() {

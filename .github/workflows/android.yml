@@ -19,7 +19,8 @@ jobs:
         with: { node-version: 22, cache: npm }
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 21 }
-      - uses: android-actions/setup-android@v3
+      # الـ Android SDK متسطب جاهز على ubuntu-latest (ANDROID_HOME)
+      - run: echo "sdk.dir=$ANDROID_HOME" > android/local.properties
       - run: npm ci
       - run: npm test
       - run: npx cap sync android
