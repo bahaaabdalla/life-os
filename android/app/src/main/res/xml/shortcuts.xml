@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="voice" android:enabled="true" android:icon="@drawable/ic_shortcut_mic"
+        android:shortcutShortLabel="@string/sc_voice_short" android:shortcutLongLabel="@string/sc_voice_long">
+        <intent android:action="android.intent.action.VIEW" android:data="lifeos://capture/voice"
+            android:targetPackage="com.lifeos.app" android:targetClass="com.lifeos.app.MainActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="text" android:enabled="true" android:icon="@drawable/ic_shortcut_text"
+        android:shortcutShortLabel="@string/sc_text_short" android:shortcutLongLabel="@string/sc_text_long">
+        <intent android:action="android.intent.action.VIEW" android:data="lifeos://capture/text"
+            android:targetPackage="com.lifeos.app" android:targetClass="com.lifeos.app.MainActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="content" android:enabled="true" android:icon="@drawable/ic_shortcut_star"
+        android:shortcutShortLabel="@string/sc_content_short" android:shortcutLongLabel="@string/sc_content_long">
+        <intent android:action="android.intent.action.VIEW" android:data="lifeos://open?view=content"
+            android:targetPackage="com.lifeos.app" android:targetClass="com.lifeos.app.MainActivity" />
+    </shortcut>
+</shortcuts>

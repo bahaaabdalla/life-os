@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>معرض أنيميشن التمارين</title>
+  <style>
+    body { font-family: system-ui; margin: 16px; background: #fff; color: #0D1B2A; }
+    .g { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 14px; }
+    .x { border-top: 2px solid #E3EAF0; padding-top: 4px; }
+    .x b { display: block; font-size: 12px; }
+    .x small { color: #6b7c8c; font-size: 10px; }
+  </style>
+</head>
+<body>
+  <h1 style="font-size:16px">معرض التمارين (للمطورين) — أضف #paused للصورة الثابتة، أو #k=0 لأول وضع</h1>
+  <div class="g" id="g"></div>
+  <script type="module">
+    import { EXERCISES } from '../js/data/workout.js';
+    import { playExercise, drawPose } from '../js/rig.js';
+    const g = document.getElementById('g');
+    const m = location.hash.match(/k=(\d)/);
+    for (const [id, ex] of Object.entries(EXERCISES)) {
+      const d = document.createElement('div'); d.className = 'x'; d.id = 'ex-' + id;
+      d.innerHTML = `<div class="a"></div><b>${ex.name}</b><small>${id}</small>`;
+      g.appendChild(d);
+      if (m) {
+        const k = ex.anim.keys[Math.min(+m[1], ex.anim.keys.length - 1)];
+        playExercise(d.querySelector('.a'), { ...ex.anim, keys: [k] }, { paused: true });
+      } else playExercise(d.querySelector('.a'), ex.anim, { paused: location.hash === '#paused' });
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,1369 @@
+import { store, todayKey } from './store.js';
+import { parseCapture, classify, TYPE_META, fmtTime, dayLabel, arabicPrayerName, normalize, expenseCategory } from './parser.js';
+import { prayerTimesFor, nextPrayer, PRAYER_KEYS, CITIES, METHODS } from './prayer.js';
+import { buildDay } from './schedule.js';
+import { initNotifications, syncNotifications, onNotificationAction, requestPermission, permissionState, exactAlarmState, testNotification, isNative } from './notify.js';
+import { startDictation, voiceAvailable } from './voice.js';
+import { azkarFor } from './data/azkar.js';
+import { CATEGORIES, EXERCISES, PROGRAMS, programById, targetLabel, sessionMinutes, programDayFor } from './data/workout.js';
+import { QUESTIONS, QUESTION_CATEGORIES } from './data/questions.js';
+import { playExercise, thumbSvg } from './rig.js';
+import { ICON } from './icons.js';
+
+export const VERSION = '1.1.0';
+
+// ———————————————————————— أدوات ————————————————————————
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmtMoney = (n) => (n == null || isNaN(n) ? '—' : Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 }));
+const vibrate = (p) => { try { if (navigator.vibrate && (!navigator.userActivation || navigator.userActivation.hasBeenActive)) navigator.vibrate(p); } catch {} };
+const ctx = () => ({ now: new Date(), prayerTimesFor: (d) => prayerTimesFor(d, store.settings()) });
+const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+const parseTime = (hm) => { const [h, m] = (hm || '22:00').split(':').map(Number); const d = new Date(); d.setHours(h, m, 0, 0); return d; };
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+const pct = (a, b) => (b ? Math.max(0, Math.min(100, Math.round((a / b) * 100))) : 0);
+const plural = (n, one, two, many) => (n === 1 ? one : n === 2 ? two : `${n} ${many}`);
+
+const ui = {
+  view: 'today', filter: 'all', search: '', showDone: false,
+  azkarTab: null, wTab: 'today', libCat: 'posture',
+  contentCat: 'all', qIndex: null,
+  rec: null, review: null, player: null, sheetStop: null,
+};
+const SUBVIEWS = ['azkar', 'goals', 'review', 'money', 'sleep', 'content', 'settings'];
+
+// ———————————————————————— التنقل ————————————————————————
+function go(view) {
+  ui.view = view;
+  closeSheet();
+  render();
+  window.scrollTo({ top: 0 });
+}
+
+function renderNav() {
+  const labels = { today: 'اليوم', tasks: 'المهام', workout: 'التمرين', more: 'المزيد' };
+  const active = SUBVIEWS.includes(ui.view) ? 'more' : ui.view;
+  document.querySelectorAll('[data-nav]').forEach((b) => {
+    const v = b.dataset.nav;
+    b.innerHTML = ICON[v] + `<span>${labels[v]}</span>`;
+    b.classList.toggle('on', active === v);
+    b.setAttribute('aria-current', active === v ? 'page' : 'false');
+  });
+  $('.nav .fab').innerHTML = ICON.mic;
+}
+
+function render() {
+  const v = ui.view;
+  const views = { today: viewToday, tasks: viewTasks, workout: viewWorkout, more: viewMore, azkar: viewAzkar, goals: viewGoals, review: viewReview, money: viewMoney, sleep: viewSleep, content: viewContent, settings: viewSettings };
+  $('#app').innerHTML = (views[v] || viewToday)();
+  renderNav();
+  if (v === 'settings') hydrateSettings();
+}
+
+const head = (title, sub = '', btn = '') => `<header class="head"><div><h1>${title}</h1>${sub ? `<div class="sub">${sub}</div>` : ''}</div>${btn}</header>`;
+const backBtn = (to = 'more') => `<button class="icon-btn" data-nav-to="${to}" aria-label="رجوع">${ICON.back}</button>`;
+const secTitle = (t, aside = '') => `<div class="sec-title"><h2>${t}</h2>${aside ? `<span class="aside">${aside}</span>` : ''}</div>`;
+
+// ———————————————————————— حسابات ————————————————————————
+function greeting(now) {
+  const h = now.getHours();
+  if (h < 4) return 'نام بدري، بكرة أحلى';
+  if (h < 12) return 'صباح الخير';
+  if (h < 17) return 'نهارك سعيد';
+  return 'مساء الخير';
+}
+function hijri(d) {
+  try { return new Intl.DateTimeFormat('ar-EG-u-ca-islamic-umalqura', { day: 'numeric', month: 'long' }).format(d); } catch { return ''; }
+}
+function countdown(ms) {
+  const m = Math.max(0, Math.round(ms / 60000));
+  const h = Math.floor(m / 60), mm = m % 60;
+  if (h === 0) return `بعد ${mm} دقيقة`;
+  return `بعد ${h} س${mm ? ' و' + mm + ' د' : ''}`;
+}
+function dayScore(day, s) {
+  const prayers = PRAYER_KEYS.filter((k) => day.prayers?.[k]).length;
+  const foodN = Object.values(day.food || {}).filter(Boolean).length;
+  const parts = [prayers / 5, Math.min(1, (day.water || 0) / (s.waterGoal || 8)), day.azkarM ? 1 : 0, day.azkarE ? 1 : 0, day.workout ? 1 : 0, Math.min(1, foodN / 3)];
+  const weights = [3, 1, 1, 1, 1.5, 1];
+  const total = parts.reduce((a, p, i) => a + p * weights[i], 0);
+  return Math.round((total / weights.reduce((a, b) => a + b, 0)) * 100);
+}
+/** عدد الأيام المتتالية اللي الشرط اتحقق فيها (النهارده بيتحسب لو اتحقق، وإلا بنبدأ من امبارح) */
+function streak(pred) {
+  const days = store.get().days;
+  let d = new Date(), n = 0;
+  if (!pred(days[todayKey(d)] || {})) d = addDays(d, -1);
+  while (n < 3650 && pred(days[todayKey(d)] || {})) { n++; d = addDays(d, -1); }
+  return n;
+}
+const PRED = {
+  prayers: (d) => PRAYER_KEYS.every((k) => d.prayers?.[k]),
+  workout: (d) => !!d.workout,
+  azkar: (d) => !!(d.azkarM && d.azkarE),
+  water: (d) => (d.water || 0) >= (store.settings().waterGoal || 8),
+};
+function tasksForToday(items, now) {
+  const end = new Date(now); end.setHours(23, 59, 59, 999);
+  return items.filter((i) => i.type === 'task' && !i.done && (!i.due || new Date(i.due) <= end))
+    .sort((a, b) => (a.due ? new Date(a.due) : Infinity) - (b.due ? new Date(b.due) : Infinity));
+}
+function currentWorkout() {
+  const s = store.settings();
+  const program = programById(s.programId);
+  const n = programDayFor(s.programStart, todayKey(), program);
+  const session = program.session(n);
+  return { program, n, session, minutes: sessionMinutes(session) };
+}
+// ——— النوم ———
+const minsFromNoon = (d) => (d.getHours() * 60 + d.getMinutes() - 720 + 1440) % 1440;
+function sleepOpen() { const l = store.get().sleep; const last = l[l.length - 1]; return last && !last.wake ? last : null; }
+function sleepNights(n = 7) { return store.get().sleep.filter((x) => x.wake).slice(-n).reverse(); }
+function sleepHours(x) { return (new Date(x.wake) - new Date(x.bed)) / 3600000; }
+function onTime(x) { return minsFromNoon(new Date(x.bed)) <= minsFromNoon(parseTime(store.settings().sleepTime)) + 15; }
+const fmtHours = (h) => { const hh = Math.floor(h), mm = Math.round((h - hh) * 60); return `${hh}:${String(mm).padStart(2, '0')}`; };
+
+// ———————————————————————— اليوم ————————————————————————
+function viewToday() {
+  const now = new Date();
+  const s = store.settings();
+  const day = store.day();
+  const pt = prayerTimesFor(now, s);
+  const np = nextPrayer(now, s);
+  const items = store.get().items;
+  const todays = tasksForToday(items, now);
+  const top = items.filter((i) => i.type === 'task' && !i.done && i.star).slice(0, 3);
+  const rest = todays.filter((i) => !i.star);
+  const score = dayScore(day, s);
+  const name = s.name ? '، ' + esc(s.name) : '';
+  const dateLine = now.toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'long' }) + ' · ' + hijri(now);
+
+  // التايملاين
+  const ev = buildDay(now, s, pt).filter((e) => e.kind !== 'water' && e.kind !== 'prayer');
+  const timedTasks = items.filter((i) => i.type === 'task' && !i.done && i.due && i.hasTime !== false && sameDay(new Date(i.due), now))
+    .map((i) => ({ kind: 'task', at: new Date(i.due), title: i.text }));
+  const tl = [...ev.map((e) => ({ kind: e.kind, at: e.at, title: e.title.replace(/[\s]*[^\s؀-ۿ\w.…]+$/u, '') })), ...timedTasks].sort((a, b) => a.at - b.at);
+  let nowMarked = false;
+  const tlHtml = tl.map((e) => {
+    const past = e.at < now;
+    let cls = past ? 'past' : '';
+    if (!past && !nowMarked) { cls = 'now'; nowMarked = true; }
+    return `<div class="tl-item ${cls} k-${e.kind}"><span class="tm">${fmtTime(e.at)}</span><i class="dot"></i><span class="ev">${esc(e.title)}</span></div>`;
+  }).join('');
+
+  const waterGoal = s.waterGoal || 8;
+  const water = day.water || 0;
+  const w = currentWorkout();
+  const food = day.food || {};
+  const FOOD = [['breakfast', 'فطار صحي'], ['protein', 'بروتين'], ['veg', 'خضار وفاكهة'], ['noSugar', 'من غير سكريات'], ['earlyDinner', 'عشا خفيف بدري']];
+  const open = sleepOpen();
+  const last = sleepNights(1)[0];
+  const sleepVal = open ? 'صحيت؟' : last ? `${fmtHours(sleepHours(last))}<small> ساعة</small>` : 'سجّل';
+  const sleepSub = open ? 'دوس لما تصحى' : last ? (onTime(last) ? 'نمت في معادك' : 'نمت متأخر') : 'دوس "رايح أنام"';
+
+  const streaks = [['prayers', 'الصلاة كاملة'], ['workout', 'تمرين'], ['azkar', 'الأذكار'], ['water', 'المية']]
+    .map(([k, l]) => [streak(PRED[k]), l]).filter(([n]) => n > 0);
+
+  return `
+  ${head(`${greeting(now)}${name}`, dateLine, `<button class="icon-btn" data-nav-to="settings" aria-label="الإعدادات">${ICON.gear}</button>`)}
+
+  <section class="prayer">
+    <div class="prayer-top">
+      <div><div class="lbl">الصلاة الجاية</div><div class="name">${arabicPrayerName(np.key)}</div></div>
+      <div class="when"><div class="time">${fmtTime(np.at)}</div><div class="count" data-countdown="${np.at.getTime()}">${countdown(np.at - now)}</div></div>
+    </div>
+    <div class="prayers">
+      ${PRAYER_KEYS.map((k) => `<button class="pr ${day.prayers?.[k] ? 'done' : ''} ${np.key === k && sameDay(np.at, now) ? 'next' : ''}" data-action="toggle-prayer" data-k="${k}" aria-pressed="${!!day.prayers?.[k]}" aria-label="صليت ${arabicPrayerName(k)}">
+        <span class="n">${arabicPrayerName(k)}</span><span class="t">${fmtTime(pt[k]).replace(/ [صم]$/, '')}</span><span class="box">${ICON.check}</span></button>`).join('')}
+    </div>
+  </section>
+
+  <form class="capture" data-form="quick">
+    <input name="q" autocomplete="off" placeholder="اكتب: مهمة، فكرة، صرفت 50…" enterkeyhint="send" aria-label="سجّل بسرعة" />
+    <button type="button" class="mic" data-action="capture-voice" aria-label="سجّل بصوتك">${ICON.mic}</button>
+  </form>
+
+  <section class="sec">
+    ${secTitle('أهم 3 النهارده', top.length ? `${top.length} من 3` : '')}
+    ${top.length ? top.map(rowHtml).join('') : `<p class="muted small" style="margin:0">علّم بالنجمة على أهم 3 مهام. لو خلصتهم بس، يبقى يومك نجح.</p>`}
+  </section>
+
+  <section class="sec">
+    ${secTitle('مهام النهارده', rest.length ? plural(rest.length, 'مهمة', 'مهمتين', 'مهام') : '')}
+    ${rest.length ? rest.slice(0, 7).map(rowHtml).join('') + (rest.length > 7 ? `<button class="link" data-nav-to="tasks">كل المهام (${rest.length})</button>` : '')
+      : `<div class="empty"><b>مفيش مهام تانية</b>دوس المايك وقول اللي في دماغك، وأنا أرتبه.</div>`}
+  </section>
+
+  <section class="sec">
+    ${secTitle('عاداتك')}
+    <div class="habits">
+      <button class="habit ${water >= waterGoal ? 'ok' : ''}" data-action="water-add" aria-label="شربت كوباية مية">
+        <span class="hl">${ICON.water} المية</span><span class="hv num">${water}<small> من ${waterGoal}</small></span>
+        <span class="drops">${Array.from({ length: waterGoal }, (_, i) => `<i class="${i < water ? 'on' : ''}"></i>`).join('')}</span>
+      </button>
+      <button class="habit ${day.workout ? 'ok' : ''}" data-nav-to="workout">
+        <span class="hl">${ICON.workout} التمرين</span><span class="hv">${day.workout ? 'خلص' : w.session.rest ? 'راحة' : `${w.minutes}<small> دقيقة</small>`}</span>
+        <span class="faint small">${esc(w.program.short)} · يوم ${w.n}${w.program.days ? ' من ' + w.program.days : ''}</span>
+      </button>
+      <button class="habit ${day.azkarM ? 'ok' : ''}" data-action="open-azkar" data-tab="morning">
+        <span class="hl">${ICON.sunrise} أذكار الصباح</span><span class="hv">${day.azkarM ? 'تمت' : 'ابدأ'}</span>
+      </button>
+      <button class="habit ${day.azkarE ? 'ok' : ''}" data-action="open-azkar" data-tab="evening">
+        <span class="hl">${ICON.moon} أذكار المساء</span><span class="hv">${day.azkarE ? 'تمت' : 'ابدأ'}</span>
+      </button>
+      <button class="habit ${last && !open && onTime(last) ? 'ok' : ''}" data-nav-to="sleep">
+        <span class="hl">${ICON.bed} النوم</span><span class="hv num">${sleepVal}</span><span class="faint small">${sleepSub}</span>
+      </button>
+      <button class="habit" data-action="${open ? 'wake' : 'bed'}">
+        <span class="hl">${open ? ICON.sunrise : ICON.moon} ${open ? 'صحيت' : 'رايح أنام'}</span><span class="hv">${open ? 'سجّل الصحيان' : 'تصبح على خير'}</span>
+        <span class="faint small">معادك ${fmtTime(parseTime(s.sleepTime))}</span>
+      </button>
+    </div>
+    <div class="faint small" style="margin:16px 0 8px">الأكل النهارده</div>
+    <div class="chips">${FOOD.map(([k, l]) => `<button class="chip ${food[k] ? 'on' : ''}" data-action="toggle-food" data-k="${k}" aria-pressed="${!!food[k]}">${l}</button>`).join('')}</div>
+  </section>
+
+  <section class="sec band">
+    <div class="score-line">
+      <div class="score-big">${score}<small>%</small></div>
+      <div style="flex:1"><b>${score >= 80 ? 'يوم ممتاز' : score >= 50 ? 'ماشي كويس، كمّل' : 'لسه بدري، يلا بينا'}</b>
+      <div class="meter" style="margin-top:8px"><i style="width:${score}%"></i></div></div>
+    </div>
+    ${streaks.length ? `<div class="streaks" style="margin-top:18px">${streaks.map(([n, l]) => `<div class="streak">${ICON.flame}<b>${n}</b><span>${n === 1 ? 'يوم' : 'أيام'}<br>${l}</span></div>`).join('')}</div>` : ''}
+  </section>
+
+  <section class="sec">
+    ${secTitle('خطة اليوم', 'نوم ' + fmtTime(parseTime(s.sleepTime)))}
+    <div>${tlHtml}</div>
+  </section>`;
+}
+
+function rowHtml(it) {
+  const now = new Date();
+  const meta = [];
+  if (it.type === 'task' && it.due) {
+    const d = new Date(it.due);
+    const over = !it.done && d < now && !(it.hasTime === false && sameDay(d, now));
+    meta.push(`<span class="${over ? 'overdue' : ''}">${dayLabel(d, now)}${it.hasTime !== false ? ' ' + fmtTime(d) : ''}</span>`);
+  }
+  if (it.type !== 'task') meta.push(`<span class="tag ${it.type}">${TYPE_META[it.type].label}</span>`);
+  if (it.goalId) { const g = store.get().goals.find((x) => x.id === it.goalId); if (g) meta.push(`<span>${ICON.target.replace('<svg', '<svg width="13" height="13" style="display:inline;vertical-align:-2px"')} ${esc(g.title)}</span>`); }
+  if (it.question) meta.push(`<span>جواب: ${esc(it.question.slice(0, 44))}${it.question.length > 44 ? '…' : ''}</span>`);
+  if (it.category && (it.type === 'expense' || it.type === 'income')) meta.push(`<span>${esc(it.category)}</span>`);
+  if (it.source === 'voice') meta.push('<span>بالصوت</span>');
+  const lead = it.type === 'task' ? `<button class="check ${it.done ? 'on' : ''}" data-action="toggle-done" data-id="${it.id}" aria-label="خلصت" aria-pressed="${!!it.done}">${ICON.check}</button>` : '';
+  const trail = (it.type === 'expense' || it.type === 'income')
+    ? `<span class="amt" style="color:var(--${it.type === 'expense' ? 'red-ink' : 'ok'})">${it.type === 'expense' ? '−' : '+'}${fmtMoney(it.amount)}</span>`
+    : it.type === 'task' && !it.done ? `<button class="star ${it.star ? 'on' : ''}" data-action="star" data-id="${it.id}" aria-label="من أهم 3" aria-pressed="${!!it.star}">${it.star ? '★' : '☆'}</button>` : '';
+  return `<div class="row ${it.done ? 'done' : ''}">${lead}
+    <div class="body" data-action="edit" data-id="${it.id}" role="button" tabindex="0"><div class="txt">${esc(it.text)}</div>${meta.length ? `<div class="meta">${meta.join('')}</div>` : ''}</div>${trail}</div>`;
+}
+
+// ———————————————————————— المهام ————————————————————————
+function viewTasks() {
+  const all = store.get().items;
+  const f = ui.filter;
+  const q = normalize(ui.search);
+  const isMoney = (i) => i.type === 'expense' || i.type === 'income';
+  const filters = [['all', 'الكل'], ['task', 'المهام'], ['idea', 'الأفكار'], ['money', 'الفلوس'], ['note', 'ملاحظات']];
+  const match = (i, k) => (k === 'all' ? true : k === 'money' ? isMoney(i) : i.type === k);
+  const count = (k) => all.filter((i) => match(i, k) && !i.done).length;
+  let items = all.filter((i) => match(i, f));
+  if (q) items = items.filter((i) => normalize(i.text + ' ' + (i.question || '')).includes(q));
+
+  let body = '';
+  if (!items.length) {
+    body = `<div class="pad"><div class="empty"><b>${q ? 'مفيش نتايج' : 'فاضي'}</b>${q ? 'جرّب كلمة تانية.' : 'أي حاجة تسجلها هتنزل هنا متصنفة لوحدها.'}</div></div>`;
+  } else if (f === 'task' || f === 'all') {
+    const now = new Date();
+    const end = new Date(now); end.setHours(23, 59, 59, 999);
+    const tasks = items.filter((i) => i.type === 'task');
+    const groups = [
+      ['متأخرة', tasks.filter((i) => !i.done && i.due && new Date(i.due) < now && !sameDay(new Date(i.due), now))],
+      ['النهارده', tasks.filter((i) => !i.done && i.due && sameDay(new Date(i.due), now))],
+      ['جاية', tasks.filter((i) => !i.done && i.due && new Date(i.due) > end).sort((a, b) => new Date(a.due) - new Date(b.due))],
+      ['من غير معاد', tasks.filter((i) => !i.done && !i.due)],
+    ];
+    for (const [label, list] of groups) if (list.length) body += `<div class="group-label">${label} · ${list.length}</div><div class="pad">${list.map(rowHtml).join('')}</div>`;
+    if (f === 'all') {
+      const others = items.filter((i) => i.type !== 'task');
+      if (others.length) body += `<div class="group-label">أفكار وفلوس وملاحظات · ${others.length}</div><div class="pad">${others.slice(0, 80).map(rowHtml).join('')}</div>`;
+    }
+    const done = tasks.filter((i) => i.done);
+    if (done.length) {
+      body += `<div class="pad" style="margin-top:12px"><button class="link" data-action="toggle-show-done">${ui.showDone ? 'اخفي' : 'اعرض'} اللي خلص (${done.length})</button></div>`;
+      if (ui.showDone) body += `<div class="pad">${done.slice(0, 60).map(rowHtml).join('')}</div>`;
+    }
+  } else {
+    if (f === 'money') body += `<div class="pad" style="padding-top:12px"><button class="link" data-nav-to="money">ملخص الشهر والميزانية</button></div>`;
+    body += `<div class="pad">${items.slice(0, 200).map(rowHtml).join('')}</div>`;
+  }
+
+  return `
+  ${head('المهام والأفكار', 'كل اللي سجلته، متصنف لوحده')}
+  <div class="capture" style="padding-top:0"><input type="search" data-input="search" placeholder="دوّر…" value="${esc(ui.search)}" aria-label="بحث" /></div>
+  <div class="seg">${filters.map(([k, l]) => `<button class="${f === k ? 'on' : ''}" data-action="filter" data-k="${k}">${l}${count(k) ? ' ' + count(k) : ''}</button>`).join('')}</div>
+  ${body}`;
+}
+
+// ———————————————————————— التمرين ————————————————————————
+function viewWorkout() {
+  const tab = ui.wTab;
+  const seg = `<div class="seg">${[['today', 'النهارده'], ['lib', 'المكتبة'], ['programs', 'البرامج']].map(([k, l]) => `<button class="${tab === k ? 'on' : ''}" data-action="w-tab" data-k="${k}">${l}</button>`).join('')}</div>`;
+  const body = tab === 'lib' ? workoutLibrary() : tab === 'programs' ? workoutPrograms() : workoutToday();
+  return `${head('التمرين', `${Object.keys(EXERCISES).length} تمرين · ${PROGRAMS.length} برامج · من البيت`)}${seg}${body}`;
+}
+
+function workoutToday() {
+  const s = store.settings();
+  const { program, n, session, minutes } = currentWorkout();
+  const day = store.day();
+  const doneMap = day.workoutDone || {};
+  const doneCount = session.blocks.filter((_, i) => doneMap[i]).length;
+  const days = store.get().days;
+  let bar;
+  if (program.days) {
+    const start = new Date(s.programStart + 'T00:00:00');
+    bar = `<div class="days" style="grid-template-columns:repeat(${program.days},1fr)">${Array.from({ length: program.days }, (_, i) => {
+      const dd = days[todayKey(addDays(start, i))];
+      return `<i class="${dd && dd.workout ? 'done' : ''} ${i + 1 === n ? 'today' : ''}"></i>`;
+    }).join('')}</div>`;
+  } else {
+    bar = `<div class="days" style="grid-template-columns:repeat(7,1fr)">${Array.from({ length: 7 }, (_, i) => {
+      const k = todayKey(addDays(new Date(), i - 6)); const dd = days[k];
+      return `<i class="${dd && dd.workout ? 'done' : ''} ${i === 6 ? 'today' : ''}"></i>`;
+    }).join('')}</div><div class="faint tiny" style="margin-top:4px">آخر 7 أيام</div>`;
+  }
+  return `
+  <section class="sec band prog-head" style="margin-top:0">
+    <div class="faint small">${esc(program.name)}</div>
+    <div class="big">يوم ${n}${program.days ? ' من ' + program.days : ''} · ${esc(session.title)}</div>
+    <div class="muted small">حوالي ${minutes} دقيقة · ${session.blocks.length} تمارين${doneCount ? ` · خلصت ${doneCount}` : ''}</div>
+    ${bar}
+    <div class="btn-row" style="margin-top:16px">
+      <button class="btn primary" data-action="player-start">${ICON.play} ${day.workout ? 'اعمله تاني' : doneCount ? 'كمّل التمرين' : 'ابدأ التمرين'}</button>
+    </div>
+  </section>
+  <section class="sec">
+    ${secTitle('تمارين النهارده', 'دوس على أي تمرين تشوفه')}
+    ${session.blocks.map((bl, i) => {
+      const ex = EXERCISES[bl.id];
+      return `<div class="ex-row">
+        <button class="ex-thumb" data-action="ex-info" data-id="${bl.id}" aria-label="${esc(ex.name)}">${thumbSvg(ex.anim)}</button>
+        <button style="text-align:start" data-action="ex-info" data-id="${bl.id}"><span class="ex-name">${esc(ex.name)}</span><span class="ex-target">${targetLabel(bl)}</span></button>
+        <button class="check ${doneMap[i] ? 'on' : ''}" data-action="ex-done" data-i="${i}" aria-label="خلصت التمرين ده" aria-pressed="${!!doneMap[i]}">${ICON.check}</button>
+      </div>`;
+    }).join('')}
+    <div class="btn-row" style="margin-top:18px"><button class="btn ${day.workout ? 'sky' : ''}" data-action="workout-done">${day.workout ? `${ICON.check} اتسجل إنك اتمرنت` : 'علّم إنه خلص'}</button></div>
+    <p class="faint small" style="margin-top:14px">لو حسيت بألم حاد أو تنميل في إيدك، وقف واستشير أخصائي علاج طبيعي.</p>
+  </section>`;
+}
+
+function workoutLibrary() {
+  const cat = ui.libCat;
+  const list = Object.entries(EXERCISES).filter(([, e]) => e.cat === cat);
+  const c = CATEGORIES.find((x) => x.id === cat);
+  return `
+  <div class="scroller" style="padding-top:14px">${CATEGORIES.map((x) => `<button class="chip ${x.id === cat ? 'on' : ''}" data-action="lib-cat" data-k="${x.id}">${x.name}</button>`).join('')}</div>
+  <section class="sec" style="border-top:0;padding-top:10px">
+    ${secTitle(esc(c.name), `${list.length} تمارين · ${esc(c.hint)}`)}
+    <div class="lib">${list.map(([id, e]) => `<button data-action="ex-info" data-id="${id}"><span class="ex-thumb">${thumbSvg(e.anim)}</span><span>${esc(e.name)}</span></button>`).join('')}</div>
+  </section>`;
+}
+
+function workoutPrograms() {
+  const s = store.settings();
+  return `<section class="sec" style="border-top:0">
+    ${secTitle('اختار برنامجك', 'بيبدأ من النهارده')}
+    <div class="prog-list">${PROGRAMS.map((p) => `<button class="${p.id === s.programId ? 'on' : ''}" data-action="pick-program" data-id="${p.id}">
+      <span><span class="pn">${esc(p.name)}</span><span class="pd">${esc(p.desc)}</span></span>
+      ${p.id === s.programId ? '<span class="badge">شغال</span>' : `<span class="faint small">${p.days ? p.days + ' يوم' : 'يومي'}</span>`}</button>`).join('')}</div>
+    <p class="faint small" style="margin-top:14px">البرامج القصيرة (الصبح، بريك المكتب، قبل النوم) ينفع تعملها من المكتبة في أي وقت حتى لو برنامجك التاني شغال.</p>
+  </section>`;
+}
+
+function exerciseSheet(id) {
+  const ex = EXERCISES[id];
+  if (!ex) return;
+  const kindTxt = ex.kind === 'hold' ? 'ثبات' : ex.kind === 'minutes' ? 'بالدقايق' : 'عدّات';
+  openSheet(`
+    <div class="player-top"><button class="icon-btn" data-action="close-sheet" aria-label="قفل">${ICON.close}</button><span class="faint small">${esc(ex.en)}</span></div>
+    <div class="stage"><div class="anim" id="ex-anim"></div></div>
+    <div class="p-name">${esc(ex.name)}</div>
+    <div class="p-sub">${kindTxt}${ex.perSide ? ' · لكل جنب' : ''} · ${esc((CATEGORIES.find((c) => c.id === ex.cat) || {}).name || '')}</div>
+    <div class="how">
+      <b>إزاي</b><ol>${ex.how.map((h) => `<li>${esc(h)}</li>`).join('')}</ol>
+      ${ex.mistakes?.length ? `<b>غلطات شائعة</b><ul class="bad">${ex.mistakes.map((h) => `<li>${esc(h)}</li>`).join('')}</ul>` : ''}
+      <b>ليه</b><p class="muted" style="margin:4px 0 0">${esc(ex.why)}</p>
+    </div>
+    <div class="btn-row" style="margin-top:18px"><button class="btn primary" data-action="try-ex" data-id="${id}">${ICON.play} جرّبه دلوقتي</button></div>`, { full: true });
+  ui.sheetStop = playExercise($('#ex-anim'), ex.anim);
+}
+
+// ——— مشغّل التمرين ———
+const workSeconds = (bl, ex) => (ex.kind === 'hold' ? bl.target * (ex.perSide ? 2 : 1) : ex.kind === 'minutes' ? bl.target * 60 : null);
+const fmtClock = (sec) => (sec >= 60 ? `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}` : String(sec));
+
+function startPlayer({ single = null } = {}) {
+  let blocks, startIdx = 0;
+  if (single) {
+    const ex = EXERCISES[single];
+    blocks = [{ id: single, sets: 2, target: ex.kind === 'hold' ? 30 : ex.kind === 'minutes' ? 3 : 10, rest: 20 }];
+  } else {
+    blocks = currentWorkout().session.blocks;
+    const done = store.day().workoutDone || {};
+    const first = blocks.findIndex((_, i) => !done[i]);
+    startIdx = first < 0 ? 0 : first;
+  }
+  ui.player = { blocks, single, i: startIdx, set: 1, phase: 'work', left: null, paused: false, restNext: false, started: Date.now(), tick: null, lock: null, how: false };
+  enterWork();
+  try { navigator.wakeLock?.request('screen').then((l) => { if (ui.player) ui.player.lock = l; else l.release(); }).catch(() => {}); } catch {}
+  renderPlayer();
+  ui.player.tick = setInterval(playerTick, 1000);
+}
+
+function enterWork() {
+  const p = ui.player;
+  const ex = EXERCISES[p.blocks[p.i].id];
+  if (ex.kind === 'reps') { p.phase = 'work'; p.left = null; } else { p.phase = 'ready'; p.left = 3; }
+}
+
+function playerNext() {
+  const p = ui.player;
+  const bl = p.blocks[p.i];
+  const ex = EXERCISES[bl.id];
+  if (p.phase === 'ready') { p.phase = 'work'; p.left = workSeconds(bl, ex); return; }
+  if (p.phase === 'work') {
+    if (p.set < bl.sets) { p.phase = 'rest'; p.left = bl.rest || 15; p.restNext = false; return; }
+    if (!p.single) store.updateDay({ workoutDone: { [p.i]: true } });
+    if (p.i + 1 >= p.blocks.length) return playerFinish();
+    p.phase = 'rest'; p.left = Math.min(30, Math.max(10, bl.rest || 0)); p.restNext = true; return;
+  }
+  if (p.phase === 'rest') {
+    if (p.restNext) { p.i++; p.set = 1; } else p.set++;
+    p.restNext = false;
+    enterWork();
+  }
+}
+
+function playerTick() {
+  const p = ui.player;
+  if (!p || p.paused || p.done || p.left == null) return;
+  p.left--;
+  const bl = p.blocks[p.i]; const ex = EXERCISES[bl.id];
+  if (p.phase === 'work' && ex.kind === 'hold' && ex.perSide && p.left === bl.target) { vibrate([120, 80, 120]); return renderPlayer(); }
+  if (p.left > 0 && p.left <= 3) vibrate(30);
+  if (p.left <= 0) { vibrate(220); playerNext(); return renderPlayer(); }
+  const c = $('#p-count'); if (c) c.innerHTML = fmtClock(p.left);
+}
+
+function playerFinish() {
+  const p = ui.player;
+  p.done = true;
+  const minutes = Math.max(1, Math.round((Date.now() - p.started) / 60000));
+  if (!p.single) {
+    const { program, n } = currentWorkout();
+    store.updateDay({ workout: true, workoutLog: { program: program.id, day: n, minutes } });
+    resyncSoon();
+  }
+  p.minutes = minutes;
+}
+
+function renderPlayer() {
+  const p = ui.player;
+  if (!p) return;
+  if (ui.sheetStop) { ui.sheetStop(); ui.sheetStop = null; }
+  if (p.done) {
+    const st = streak(PRED.workout);
+    openSheet(`<div class="player" style="justify-content:center;text-align:center">
+      <div style="width:72px;height:72px;margin:0 auto 14px;background:var(--sky);color:#fff;display:grid;place-items:center;border-radius:6px">${ICON.check.replace('<svg', '<svg width="40" height="40"')}</div>
+      <div class="p-name">${p.single ? 'برافو' : 'عاش، التمرين خلص'}</div>
+      <p class="muted">${p.minutes} دقيقة${!p.single && st ? ` · ${st} ${st === 1 ? 'يوم' : 'أيام'} ورا بعض` : ''}</p>
+      <p class="faint small">اشرب مية واتمشى دقيقتين قبل ما تقعد.</p>
+      <div style="margin-top:auto"><button class="btn primary block" data-action="player-close">تمام</button></div></div>`, { full: true });
+    return;
+  }
+  const showI = p.phase === 'rest' && p.restNext ? p.i + 1 : p.i;
+  const bl = p.blocks[showI];
+  const ex = EXERCISES[bl.id];
+  const curBl = p.blocks[p.i]; const curEx = EXERCISES[curBl.id];
+  let count, phase, main;
+  if (p.phase === 'ready') { count = p.left; phase = 'استعد…'; main = 'ابدأ دلوقتي'; }
+  else if (p.phase === 'rest') { count = p.left; phase = p.restNext ? 'راحة · الجاي' : `راحة قبل المجموعة ${p.set + 1}`; main = 'تخطّي الراحة'; }
+  else if (curEx.kind === 'reps') { count = `${curBl.target}<small> عدّة${curEx.perSide ? ' لكل جنب' : ''}</small>`; phase = 'على راحتك، وبالتحكم'; main = `${ICON.check} خلصت المجموعة`; }
+  else {
+    count = fmtClock(p.left);
+    phase = curEx.kind === 'hold' ? (curEx.perSide ? (p.left > curBl.target ? 'الجنب الأول' : 'الجنب التاني') : 'اثبت واتنفس') : 'كمّل بنفس الريتم';
+    main = p.paused ? `${ICON.play} كمّل` : `${ICON.pause} وقفة`;
+  }
+  const segs = p.blocks.map((_, i) => `<i class="${i < showI ? 'done' : i === showI ? 'cur' : ''}"></i>`).join('');
+  openSheet(`<div class="player">
+    <div class="player-top">
+      <button class="icon-btn" data-action="player-close" aria-label="اقفل التمرين">${ICON.close}</button>
+      <span class="small muted num">${p.single ? 'تجربة' : `تمرين ${p.i + 1} من ${p.blocks.length}`}</span>
+      <button class="icon-btn" data-action="player-how" aria-label="إزاي">${ICON.info}</button>
+    </div>
+    <div class="segs">${segs}</div>
+    <div class="stage"><div class="anim" id="p-anim"></div></div>
+    <div class="p-name">${esc(ex.name)}</div>
+    <div class="p-sub">${p.phase === 'rest' && p.restNext ? targetLabel(bl) : `المجموعة ${p.set} من ${curBl.sets} · ${targetLabel(curBl)}`}</div>
+    <div class="p-count" id="p-count">${count}</div>
+    <div class="p-phase ${p.phase === 'rest' ? 'rest' : ''}">${phase}</div>
+    <div class="how ${p.how ? '' : 'hidden'}"><ol>${ex.how.map((h) => `<li>${esc(h)}</li>`).join('')}</ol>${ex.mistakes?.length ? `<ul class="bad">${ex.mistakes.map((h) => `<li>${esc(h)}</li>`).join('')}</ul>` : ''}</div>
+    <div class="p-actions">
+      <button class="icon-btn" data-action="player-prev" aria-label="التمرين اللي فات">${ICON.prev}</button>
+      <button class="btn ${p.phase === 'work' && curEx.kind === 'reps' ? 'primary' : p.phase === 'work' ? 'sky' : ''}" data-action="player-main">${main}</button>
+      <button class="icon-btn" data-action="player-skip" aria-label="التمرين الجاي">${ICON.next}</button>
+    </div></div>`, { full: true });
+  ui.sheetStop = playExercise($('#p-anim'), ex.anim, { paused: p.paused });
+}
+
+function stopPlayer() {
+  const p = ui.player;
+  if (!p) return;
+  clearInterval(p.tick);
+  try { p.lock && p.lock.release(); } catch {}
+  ui.player = null;
+}
+
+// ———————————————————————— المزيد ————————————————————————
+function viewMore() {
+  const day = store.day();
+  const goals = store.get().goals.filter((g) => !g.done).length;
+  const items = [
+    ['azkar', ICON.beads, 'الأذكار', day.azkarM && day.azkarE ? 'الصباح والمساء تموا النهارده' : 'الصباح والمساء بالعدّاد'],
+    ['goals', ICON.target, 'الأهداف', goals ? `${goals} أهداف شغالة، مربوطة بالمهام` : 'حط هدف واربط بيه مهامك'],
+    ['review', ICON.chart, 'مراجعة الأسبوع', 'أرقامك + 3 أسئلة كل جمعة'],
+    ['money', ICON.wallet, 'الفلوس', 'مصاريف الشهر والميزانية'],
+    ['sleep', ICON.bed, 'النوم', 'معاد نومك وعدد الساعات'],
+    ['content', ICON.spark, 'جلسة محتوى', 'سؤال، جاوب بصوتك، يتحفظ فكرة'],
+    ['settings', ICON.gear, 'الإعدادات', 'الصلاة، الإشعارات، المواعيد'],
+  ];
+  return `${head('المزيد')}<div class="menu" style="border-top:1px solid var(--line)">${items.map(([v, ic, t, d]) => `<button data-nav-to="${v}">${ic}<span><span class="mt">${t}</span><span class="md">${d}</span></span><span class="chev">${ICON.back}</span></button>`).join('')}</div>
+  <p class="faint small pad" style="margin-top:22px">Life OS v${VERSION} · مفتوح المصدر · كل بياناتك على الموبايل ده بس.</p>`;
+}
+
+// ——— الأذكار ———
+function defaultAzkarTab() {
+  const now = new Date();
+  const pt = prayerTimesFor(now, store.settings());
+  return now >= pt.asr || now < pt.fajr ? 'evening' : 'morning';
+}
+function viewAzkar() {
+  const period = ui.azkarTab || defaultAzkarTab();
+  ui.azkarTab = period;
+  const list = azkarFor(period);
+  const day = store.day();
+  const counts = (day.azkar && day.azkar[period]) || {};
+  const totalReq = list.reduce((a, z) => a + z.count, 0);
+  const done = list.reduce((a, z) => a + Math.min(z.count, counts[z.id] || 0), 0);
+  const p = pct(done, totalReq);
+  return `${head('الأذكار', 'دوس على الذكر بعد ما تقوله', backBtn())}
+  <div class="seg">${[['morning', 'الصباح'], ['evening', 'المساء']].map(([k, l]) => `<button class="${period === k ? 'on' : ''}" data-action="azkar-tab" data-k="${k}">${l}</button>`).join('')}</div>
+  <div class="pad" style="padding-top:14px;padding-bottom:6px"><div class="sec-title" style="margin-bottom:8px"><h2>${p === 100 ? 'تقبّل الله' : 'التقدّم'}</h2><span class="aside num">${p}%</span></div><div class="meter"><i style="width:${p}%"></i></div></div>
+  ${list.map((z) => {
+    const c = Math.min(z.count, counts[z.id] || 0);
+    const left = z.count - c;
+    return `<button class="zikr ${left === 0 ? 'done' : ''}" data-action="zikr" data-period="${period}" data-id="${z.id}" data-max="${z.count}">
+      <span class="zt"><span>${esc(z.title)}</span><span class="zc">${left === 0 ? ICON.check.replace('<svg', '<svg width="16" height="16"') : left}</span></span>
+      <span class="zx">${esc(z.text)}</span></button>`;
+  }).join('')}
+  <div class="pad" style="text-align:center;margin:16px 0"><button class="link" data-action="reset-azkar" data-period="${period}">ابدأ من الأول</button></div>`;
+}
+
+// ——— الأهداف ———
+function goalStats(g) {
+  const tasks = store.get().items.filter((i) => i.type === 'task' && i.goalId === g.id);
+  return { tasks, done: tasks.filter((t) => t.done).length };
+}
+function viewGoals() {
+  const goals = store.get().goals;
+  const active = goals.filter((g) => !g.done), done = goals.filter((g) => g.done);
+  const row = (g) => {
+    const { tasks, done: d } = goalStats(g);
+    return `<button class="goal" data-action="goal-open" data-id="${g.id}">
+      <span class="gt">${esc(g.title)}</span>
+      <span class="gw">${g.why ? esc(g.why) : ''}${g.due ? `${g.why ? ' · ' : ''}لحد ${new Date(g.due + 'T00:00:00').toLocaleDateString('ar-EG', { day: 'numeric', month: 'long' })}` : ''}</span>
+      <span class="meter"><i style="width:${g.done ? 100 : pct(d, tasks.length)}%"></i></span>
+      <span class="faint small" style="display:block;margin-top:6px">${tasks.length ? `${d} من ${tasks.length} مهام` : 'لسه مفيش مهام مربوطة'}</span></button>`;
+  };
+  return `${head('الأهداف', 'هدف واضح + مهام صغيرة بتقرّبك منه', backBtn())}
+  <div class="pad"><button class="btn primary block" data-action="goal-new">${ICON.plus} هدف جديد</button></div>
+  <section class="sec" style="border-top:0">
+    ${secTitle('شغالين', active.length ? String(active.length) : '')}
+    ${active.length ? active.map(row).join('') : `<div class="empty"><b>مفيش أهداف لسه</b>مثلاً: "أوصل لـ 3 عملاء ثابتين" أو "أنزل 5 كيلو". اربط بيه المهام من شاشة تعديل المهمة.</div>`}
+  </section>
+  ${done.length ? `<section class="sec">${secTitle('اتحققت', String(done.length))}${done.map(row).join('')}</section>` : ''}`;
+}
+function goalSheet(id) {
+  const g = id ? store.get().goals.find((x) => x.id === id) : { title: '', why: '', due: '' };
+  if (!g) return;
+  const st = id ? goalStats(g) : { tasks: [] };
+  openSheet(`<h3>${id ? 'الهدف' : 'هدف جديد'}</h3>
+    <form data-form="goal" data-id="${id || ''}">
+      <div class="field"><label>الهدف</label><input name="title" value="${esc(g.title)}" placeholder="أوصل لـ 3 عملاء ثابتين" required /></div>
+      <div class="field"><label>ليه مهم ليك؟</label><input name="why" value="${esc(g.why)}" placeholder="عشان ميبقاش في شهر من غير دخل" /></div>
+      <div class="field"><label>لحد إمتى؟ (اختياري)</label><input name="due" type="date" value="${esc(g.due || '')}" /></div>
+      ${id ? `<div class="field"><label>المهام المربوطة (${st.tasks.length})</label>${st.tasks.length ? st.tasks.map(rowHtml).join('') : '<p class="faint small" style="margin:0">من شاشة تعديل أي مهمة، اختار الهدف ده.</p>'}</div>
+      <div class="field"><label>مهمة جديدة للهدف ده</label><input name="newTask" placeholder="مثلاً: ابعت عرض لـ 5 محلات" /></div>` : ''}
+      <div class="btn-row">${id ? `<button type="button" class="btn danger" data-action="goal-del" data-id="${id}">${ICON.trash}</button><button type="button" class="btn" data-action="goal-toggle" data-id="${id}">${g.done ? 'رجّعه شغال' : 'اتحقق'}</button>` : ''}<button class="btn primary">حفظ</button></div>
+    </form>`);
+}
+
+// ——— مراجعة الأسبوع ———
+function weekKey(d = new Date()) { return todayKey(addDays(d, -((d.getDay() + 1) % 7))); } // الأسبوع بيبدأ السبت
+function viewReview() {
+  const s = store.settings();
+  const days = store.get().days;
+  const now = new Date();
+  const keys = Array.from({ length: 7 }, (_, i) => todayKey(addDays(now, -i)));
+  const ds = keys.map((k) => days[k] || {});
+  const prayers = ds.reduce((a, d) => a + PRAYER_KEYS.filter((k) => d.prayers?.[k]).length, 0);
+  const workouts = ds.filter((d) => d.workout).length;
+  const azkar = ds.reduce((a, d) => a + (d.azkarM ? 1 : 0) + (d.azkarE ? 1 : 0), 0);
+  const water = ds.reduce((a, d) => a + (d.water || 0), 0);
+  const from = addDays(now, -6); from.setHours(0, 0, 0, 0);
+  const items = store.get().items;
+  const doneTasks = items.filter((i) => i.type === 'task' && i.done && i.doneAt && new Date(i.doneAt) >= from).length;
+  const captured = items.filter((i) => new Date(i.createdAt) >= from).length;
+  const ideas = items.filter((i) => i.type === 'idea' && new Date(i.createdAt) >= from).length;
+  const spent = items.filter((i) => i.type === 'expense' && new Date(i.createdAt) >= from).reduce((a, i) => a + (Number(i.amount) || 0), 0);
+  const nights = store.get().sleep.filter((x) => x.wake && new Date(x.wake) >= from);
+  const avgSleep = nights.length ? nights.reduce((a, x) => a + sleepHours(x), 0) / nights.length : null;
+  const onTimeN = nights.filter(onTime).length;
+  const wk = weekKey();
+  const r = store.get().reviews[wk] || {};
+  const stat = (v, l, sub = '') => `<div class="habit" style="min-height:84px"><span class="hl">${l}</span><span class="hv num">${v}</span>${sub ? `<span class="faint small">${sub}</span>` : ''}</div>`;
+  const Q = [['good', 'إيه اللي مشي كويس الأسبوع ده؟'], ['bad', 'إيه اللي عطّلك؟ وهتعمل إيه فيه؟'], ['next', 'أهم 3 حاجات الأسبوع الجاي (كل واحدة في سطر)']];
+  return `${head('مراجعة الأسبوع', 'آخر 7 أيام', backBtn())}
+  <section class="sec" style="border-top:0;padding-top:4px">
+    <div class="habits">
+      ${stat(`${prayers}<small> من 35</small>`, 'صلوات', pct(prayers, 35) + '%')}
+      ${stat(`${workouts}<small> من 7</small>`, 'أيام تمرين')}
+      ${stat(`${azkar}<small> من 14</small>`, 'أذكار')}
+      ${stat(`${Math.round(water / 7 * 10) / 10}<small> من ${s.waterGoal}</small>`, 'مية في اليوم')}
+      ${stat(doneTasks, 'مهام خلصت', `${captured} حاجة اتسجلت`)}
+      ${stat(ideas, 'أفكار محتوى')}
+      ${stat(avgSleep ? fmtHours(avgSleep) : '—', 'متوسط النوم', nights.length ? `${onTimeN} من ${nights.length} في المعاد` : '')}
+      ${stat(`<span class="ltr">${fmtMoney(spent)}</span>`, 'صرفت', esc(s.currency))}
+    </div>
+  </section>
+  <section class="sec">
+    ${secTitle('3 أسئلة', r.savedAt ? 'اتحفظت' : '')}
+    <form data-form="review" data-week="${wk}">
+      ${Q.map(([k, q]) => `<div class="field"><label>${q}</label><textarea name="${k}">${esc(r[k] || '')}</textarea></div>`).join('')}
+      <div class="btn-row"><button type="button" class="btn" data-action="review-to-tasks">حوّل الـ 3 لمهام</button><button class="btn primary">حفظ</button></div>
+    </form>
+  </section>`;
+}
+
+// ——— الفلوس ———
+function viewMoney() {
+  const s = store.settings();
+  const all = store.get().items;
+  const now = new Date();
+  const month = all.filter((i) => (i.type === 'expense' || i.type === 'income') && new Date(i.createdAt).getMonth() === now.getMonth() && new Date(i.createdAt).getFullYear() === now.getFullYear());
+  const spent = month.filter((i) => i.type === 'expense').reduce((a, i) => a + (Number(i.amount) || 0), 0);
+  const income = month.filter((i) => i.type === 'income').reduce((a, i) => a + (Number(i.amount) || 0), 0);
+  const today = month.filter((i) => i.type === 'expense' && sameDay(new Date(i.createdAt), now)).reduce((a, i) => a + (Number(i.amount) || 0), 0);
+  const byCat = {};
+  month.filter((i) => i.type === 'expense').forEach((i) => { const c = i.category || 'متفرقات'; byCat[c] = (byCat[c] || 0) + (Number(i.amount) || 0); });
+  const cats = Object.entries(byCat).sort((a, b) => b[1] - a[1]);
+  const max = cats[0]?.[1] || 1;
+  const budget = Number(s.budget) || 0;
+  const daysInMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  const left = budget - spent;
+  const perDay = budget ? left / Math.max(1, daysInMonth - now.getDate() + 1) : 0;
+  return `${head('الفلوس', now.toLocaleDateString('ar-EG', { month: 'long', year: 'numeric' }) + ' · ' + esc(s.currency), backBtn())}
+  <section class="sec band" style="padding-top:18px">
+    <div class="money-top">
+      <div><div class="l">صرفت</div><div class="v" style="color:var(--red-ink)">${fmtMoney(spent)}</div></div>
+      <div><div class="l">دخل</div><div class="v" style="color:var(--ok)">${fmtMoney(income)}</div></div>
+      <div><div class="l">النهارده</div><div class="v">${fmtMoney(today)}</div></div>
+    </div>
+    ${budget ? `<div style="margin-top:16px"><div class="cat-bar"><span>الميزانية ${fmtMoney(budget)}</span><span class="${left < 0 ? 'overdue' : 'muted'}">${left < 0 ? 'عدّيت بـ ' + fmtMoney(-left) : 'فاضل ' + fmtMoney(left)}</span><div class="meter ${spent > budget ? 'red' : ''}"><i style="width:${pct(spent, budget)}%"></i></div></div>
+      ${left > 0 ? `<div class="faint small">تقدر تصرف حوالي <span class="ltr">${fmtMoney(Math.floor(perDay))}</span> في اليوم لآخر الشهر</div>` : ''}</div>`
+      : `<div style="margin-top:14px"><button class="link" data-action="set-budget">حط ميزانية للشهر</button></div>`}
+  </section>
+  <section class="sec">
+    ${secTitle('على إيه', budget ? '<button class="link" data-action="set-budget">غيّر الميزانية</button>' : '')}
+    ${cats.length ? cats.map(([c, v]) => `<div class="cat-bar"><span>${esc(c)}</span><span class="ltr num">${fmtMoney(v)}</span><div class="meter"><i style="width:${pct(v, max)}%"></i></div></div>`).join('') : '<p class="muted small" style="margin:0">قول "صرفت 50 على أكل" من المايك وهيتسجل هنا لوحده.</p>'}
+  </section>
+  ${month.length ? `<section class="sec">${secTitle('الحركات', String(month.length))}${month.slice(0, 80).map(rowHtml).join('')}</section>` : ''}`;
+}
+
+// ——— النوم ———
+function viewSleep() {
+  const s = store.settings();
+  const open = sleepOpen();
+  const nights = sleepNights(14);
+  const week = nights.slice(0, 7);
+  const avg = week.length ? week.reduce((a, x) => a + sleepHours(x), 0) / week.length : null;
+  const onN = week.filter(onTime).length;
+  const maxH = 10;
+  return `${head('النوم', `معادك ${fmtTime(parseTime(s.sleepTime))} · الصحيان مع الفجر`, backBtn())}
+  <section class="sec band" style="padding-top:18px">
+    ${open ? `<p style="margin:0 0 12px">نمت الساعة <b>${fmtTime(new Date(open.bed))}</b>. صباح الخير!</p><button class="btn primary block" data-action="wake">${ICON.sunrise} صحيت</button>`
+      : `<p class="muted small" style="margin:0 0 12px">دوس قبل ما تنام على طول، ولما تصحى دوس "صحيت". التطبيق يحسب الباقي.</p><button class="btn primary block" data-action="bed">${ICON.moon} رايح أنام</button>`}
+  </section>
+  <section class="sec">
+    ${secTitle('آخر 7 ليالي', avg ? `متوسط ${fmtHours(avg)} · ${onN} في المعاد` : '')}
+    ${week.length ? week.map((x) => {
+      const h = sleepHours(x);
+      return `<div class="cat-bar"><span>${new Date(x.wake).toLocaleDateString('ar-EG', { weekday: 'long' })} <span class="faint small">${fmtTime(new Date(x.bed))} ← ${fmtTime(new Date(x.wake))}</span></span><span class="num ${onTime(x) ? '' : 'overdue'}">${fmtHours(h)}</span><div class="meter ${onTime(x) ? '' : 'red'}"><i style="width:${pct(Math.min(h, maxH), maxH)}%"></i></div></div>`;
+    }).join('') : '<p class="muted small" style="margin:0">لسه مفيش ليالي متسجلة.</p>'}
+    ${week.length ? `<button class="link" data-action="sleep-undo" style="margin-top:8px">امسح آخر تسجيل</button>` : ''}
+  </section>
+  <section class="sec">
+    ${secTitle('عشان تنام بدري')}
+    <ol class="muted" style="margin:0;padding-inline-start:20px;line-height:1.9">
+      <li>الموبايل بعيد عن السرير من معاد التهدية.</li><li>آخر قهوة أو شاي قبل العصر.</li><li>عشا خفيف قبل النوم بـ 3 ساعات.</li><li>القيلولة متعدّيش ساعة، وقبل العصر.</li><li>اعمل برنامج "تهدية قبل النوم" 8 دقايق من التمرين.</li>
+    </ol>
+  </section>`;
+}
+
+// ——— المحتوى ———
+function questionPool() {
+  const custom = (store.get().customQuestions || []).map((q, i) => ({ id: 'c' + i, cat: 'custom', q }));
+  const all = [...QUESTIONS, ...custom];
+  return ui.contentCat === 'all' ? all : all.filter((q) => q.cat === ui.contentCat);
+}
+const answeredIds = () => new Set(store.get().items.filter((i) => i.questionId).map((i) => i.questionId));
+function pickQuestion() {
+  const pool = questionPool();
+  const answered = answeredIds();
+  const fresh = pool.filter((q) => !answered.has(q.id));
+  const src = fresh.length ? fresh : pool;
+  ui.qIndex = src.length ? src[Math.floor(Math.random() * src.length)].id : null;
+}
+function viewContent() {
+  const pool = questionPool();
+  if (!ui.qIndex || !pool.find((q) => q.id === ui.qIndex)) pickQuestion();
+  const q = pool.find((x) => x.id === ui.qIndex);
+  const answered = answeredIds();
+  const ideas = store.get().items.filter((i) => i.type === 'idea');
+  const catLabel = (id) => (QUESTION_CATEGORIES.find((c) => c.id === id) || { label: 'أسئلتك' }).label;
+  const cats = [['all', 'الكل'], ...QUESTION_CATEGORIES.map((c) => [c.id, c.label])];
+  if ((store.get().customQuestions || []).length) cats.push(['custom', 'أسئلتك']);
+  return `${head('جلسة محتوى', 'جاوب كأنك بترد على عميل. كل إجابة فكرة.', backBtn())}
+  <div class="scroller">${cats.map(([k, l]) => `<button class="chip ${ui.contentCat === k ? 'on' : ''}" data-action="content-cat" data-k="${k}">${l}</button>`).join('')}</div>
+  ${q ? `<section class="sec band" style="margin-top:14px">
+    <div class="faint small">${esc(catLabel(q.cat))} · اتجاوب ${[...answered].filter((id) => pool.some((p) => p.id === id)).length} من ${pool.length}</div>
+    <p style="font-size:21px;font-weight:700;line-height:1.55;margin:8px 0 18px">${esc(q.q)}</p>
+    <div class="btn-row"><button class="btn primary" data-action="answer-voice">${ICON.mic} جاوب بصوتك</button><button class="btn" data-action="answer-text">اكتب</button></div>
+    <div style="text-align:center;margin-top:12px"><button class="link" data-action="next-q">سؤال تاني</button></div>
+  </section>` : `<div class="pad"><div class="empty"><b>مفيش أسئلة هنا</b>زوّد أسئلتك من تحت.</div></div>`}
+  <section class="sec">
+    ${secTitle('أفكارك', `${ideas.length} · <button class="link" data-action="export-ideas">صدّرهم</button>`)}
+    ${ideas.length ? ideas.slice(0, 100).map(rowHtml).join('') : '<div class="empty"><b>لسه مفيش أفكار</b>أول إجابة هتنزل هنا. وأي حاجة تقول فيها "فكرة" أو "فيديو" من المايك هتتحط هنا برضو.</div>'}
+  </section>
+  <section class="sec">
+    ${secTitle('أسئلتك الخاصة')}
+    <div class="field"><textarea data-set="customQuestions" placeholder="سؤال في كل سطر. مثلاً: إزاي أسعّر خدمة التصميم؟">${esc((store.get().customQuestions || []).join('\n'))}</textarea></div>
+  </section>`;
+}
+
+// ——— الإعدادات ———
+function viewSettings() {
+  const s = store.settings();
+  const sw = (path, label, hint = '') => {
+    const val = path.split('.').reduce((o, k) => o?.[k], s);
+    return `<div class="sw-row"><div><div>${label}</div>${hint ? `<div class="faint small">${hint}</div>` : ''}</div><button class="switch ${val !== false ? 'on' : ''}" data-switch="${path}" aria-pressed="${val !== false}" aria-label="${label}"></button></div>`;
+  };
+  return `${head('الإعدادات', `Life OS v${VERSION}`, backBtn())}
+  <section class="sec" style="border-top:0" id="perm-box"><div class="muted small">بفحص…</div></section>
+
+  <section class="sec">${secTitle('إنت')}
+    <div class="two"><div class="field"><label>اسمك</label><input data-set="name" value="${esc(s.name)}" placeholder="اختياري" /></div>
+    <div class="field"><label>العملة</label><input data-set="currency" value="${esc(s.currency)}" /></div></div>
+    <div class="field"><label>ميزانية الشهر</label><input data-set="budget" type="number" min="0" step="100" value="${s.budget || ''}" placeholder="0 = من غير ميزانية" /></div>
+  </section>
+
+  <section class="sec">${secTitle('المكان ومواقيت الصلاة')}
+    <div class="field"><label>المدينة</label><select data-set="cityId">${CITIES.map((c) => `<option value="${c.id}" ${s.cityId === c.id ? 'selected' : ''}>${c.name}</option>`).join('')}<option value="custom" ${s.cityId === 'custom' ? 'selected' : ''}>مكان تاني (إحداثيات)</option></select></div>
+    <div class="two ${s.cityId === 'custom' ? '' : 'hidden'}" id="coords">
+      <div class="field"><label>خط العرض</label><input data-set="lat" type="number" step="0.0001" value="${s.lat}" /></div>
+      <div class="field"><label>خط الطول</label><input data-set="lng" type="number" step="0.0001" value="${s.lng}" /></div>
+    </div>
+    <button class="btn block" data-action="locate" style="margin-bottom:14px">استخدم مكاني الحالي</button>
+    <div class="field"><label>طريقة الحساب</label><select data-set="method">${METHODS.map((m) => `<option value="${m.id}" ${s.method === m.id ? 'selected' : ''}>${m.name}</option>`).join('')}</select></div>
+    ${sw('asrHanafi', 'العصر على المذهب الحنفي', 'الافتراضي: الجمهور')}
+  </section>
+
+  <section class="sec">${secTitle('النوم واليوم')}
+    <div class="two">
+      <div class="field"><label>معاد النوم</label><input data-set="sleepTime" type="time" value="${s.sleepTime}" /></div>
+      <div class="field"><label>التهدية قبلها (دقيقة)</label><input data-set="windDownMinutes" type="number" min="0" max="180" value="${s.windDownMinutes}" /></div>
+    </div>
+    ${sw('napEnabled', 'قيلولة بعد الضهر')}
+    <div class="two" style="margin-top:12px">
+      <div class="field"><label>بعد الضهر بـ (دقيقة)</label><input data-set="napAfterDhuhr" type="number" min="0" max="240" value="${s.napAfterDhuhr}" /></div>
+      <div class="field"><label>مدتها (دقيقة)</label><input data-set="napMinutes" type="number" min="10" max="90" value="${s.napMinutes}" /></div>
+    </div>
+    <div class="field"><label>معاد التمرين</label><select data-set="workoutTime">
+      <option value="asr" ${s.workoutTime === 'asr' ? 'selected' : ''}>بعد العصر بـ 40 دقيقة</option>
+      ${['06:00', '07:00', '08:00', '16:00', '17:00', '18:00', '19:00', '20:00', '21:00'].map((t) => `<option value="${t}" ${s.workoutTime === t ? 'selected' : ''}>${fmtTime(parseTime(t))}</option>`).join('')}
+    </select></div>
+  </section>
+
+  <section class="sec">${secTitle('المية')}
+    <div class="two">
+      <div class="field"><label>الهدف (كوباية)</label><input data-set="waterGoal" type="number" min="1" max="20" value="${s.waterGoal}" /></div>
+      <div class="field"><label>كل (دقيقة)</label><input data-set="waterEveryMinutes" type="number" min="30" max="300" step="15" value="${s.waterEveryMinutes}" /></div>
+    </div>
+    <div class="two">
+      <div class="field"><label>من</label><input data-set="waterStart" type="time" value="${s.waterStart}" /></div>
+      <div class="field"><label>لحد</label><input data-set="waterEnd" type="time" value="${s.waterEnd}" /></div>
+    </div>
+  </section>
+
+  <section class="sec">${secTitle('الإشعارات')}
+    ${sw('quickCapture', 'إشعار التسجيل السريع الثابت', 'زرار "سجّل" دايماً في شريط الإشعارات')}
+    ${sw('notify.prayer', 'مواقيت الصلاة')}
+    ${sw('notify.azkar', 'أذكار الصباح والمساء')}
+    ${sw('notify.plan', 'خطّط يومك (بعد الفجر)')}
+    ${sw('notify.water', 'شرب المية')}
+    ${sw('notify.workout', 'التمرين')}
+    ${sw('notify.nap', 'القيلولة')}
+    ${sw('notify.sleep', 'التهدية والنوم')}
+    ${sw('notify.review', 'مراجعة اليوم بالليل')}
+    ${sw('notify.tasks', 'مواعيد المهام')}
+    ${sw('reviewVoice', 'راجع اللي سجلته بالصوت قبل الحفظ', 'لو قفلتها، بيتحفظ على طول')}
+    <button class="btn block" data-action="test-notif" style="margin-top:12px">جرّب إشعار</button>
+  </section>
+
+  <section class="sec">${secTitle('بياناتك')}
+    <div class="btn-row" style="margin-bottom:10px"><button class="btn" data-action="export">صدّر نسخة</button><button class="btn" data-action="import">استرجع</button></div>
+    <input type="file" id="import-file" accept="application/json,.json,text/plain" class="hidden" />
+    <button class="btn danger block" data-action="reset">${ICON.trash} امسح كل البيانات</button>
+    <p class="faint small">مفيش أي بيانات بتطلع من موبايلك.</p>
+  </section>
+  <p class="faint small pad" style="text-align:center">Life OS · مفتوح المصدر (MIT) · اتعمل في دمياط</p>`;
+}
+
+async function hydrateSettings() {
+  const box = $('#perm-box');
+  if (!box) return;
+  const p = await permissionState();
+  const ex = await exactAlarmState();
+  const mic = await voiceAvailable();
+  const dot = (ok) => `<span class="dot-s ${ok ? 'ok' : 'bad'}"></span>`;
+  box.innerHTML = `${secTitle('الإذونات')}
+    <div class="sw-row"><div>${dot(p === 'granted')}الإشعارات</div>${p === 'granted' ? '<span class="muted small">شغالة</span>' : '<button class="btn primary" data-action="perm">فعّل</button>'}</div>
+    ${isNative() ? `<div class="sw-row"><div>${dot(ex === 'granted')}المنبهات الدقيقة<div class="faint small">عشان الصلاة تيجي في معادها بالظبط</div></div>${ex === 'granted' ? '<span class="muted small">شغالة</span>' : '<button class="btn" data-action="perm">فعّل</button>'}</div>` : ''}
+    <div class="sw-row"><div>${dot(mic)}التسجيل الصوتي${isNative() ? '<div class="faint small">للشغل من غير نت: نزّل "العربية" من إعدادات Google ← التعرف على الكلام بلا إنترنت</div>' : ''}</div><span class="muted small">${mic ? 'متاح' : 'مش متاح هنا'}</span></div>
+    ${!isNative() ? '<p class="faint small" style="margin:10px 0 0">على المتصفح، التذكيرات بتشتغل طول ما الصفحة مفتوحة بس. نسخة الأندرويد بتشتغل والتطبيق مقفول.</p>' : ''}`;
+}
+
+// ———————————————————————— الشيتات ————————————————————————
+function openSheet(html, { full = false } = {}) {
+  if (ui.sheetStop) { ui.sheetStop(); ui.sheetStop = null; }
+  const sh = $('#sheet');
+  sh.classList.toggle('full', full);
+  sh.innerHTML = '<div class="grab"></div>' + html;
+  sh.classList.add('open');
+  $('#backdrop').classList.add('open');
+}
+function closeSheet() {
+  if (ui.rec) { try { ui.rec.session && ui.rec.session.cancel(); } catch {} ui.rec = null; }
+  if (ui.sheetStop) { ui.sheetStop(); ui.sheetStop = null; }
+  stopPlayer();
+  const sh = $('#sheet');
+  sh.classList.remove('open');
+  $('#backdrop').classList.remove('open');
+  setTimeout(() => { if (!sh.classList.contains('open')) sh.classList.remove('full'); }, 250);
+}
+const sheetOpen = () => $('#sheet').classList.contains('open');
+
+// ——— التسجيل ———
+async function startCapture({ question = null } = {}) {
+  if (ui.rec) return;
+  if (!(await voiceAvailable())) return openTextCapture(question, 'التسجيل الصوتي مش متاح هنا، اكتب بدل كده.');
+  openSheet(`<div class="rec">${question ? `<div class="q">${esc(question.q)}</div>` : ''}
+    <div class="orb">${ICON.mic}</div>
+    <div class="muted small" id="rec-state">بسمعك…</div>
+    <div class="live" id="live"></div>
+    <div class="btn-row"><button class="btn" data-action="rec-cancel">إلغاء</button><button class="btn primary" data-action="rec-stop">${ICON.check} خلصت</button></div></div>`);
+  ui.rec = { question, session: null, text: '' };
+  try {
+    const session = await startDictation({
+      onText: (t) => { if (ui.rec) { ui.rec.text = t; const l = $('#live'); if (l) { l.textContent = t; l.scrollTop = l.scrollHeight; } } },
+      onState: (st) => { const el = $('#rec-state'); if (el) el.textContent = st === 'started' ? 'بسمعك…' : 'لحظة…'; },
+    });
+    if (!ui.rec) { session.cancel(); return; }
+    ui.rec.session = session;
+  } catch (e) {
+    ui.rec = null;
+    openTextCapture(question, e.message || 'حصلت مشكلة في المايك');
+  }
+}
+async function stopCapture() {
+  const rec = ui.rec;
+  if (!rec) return;
+  const st = $('#rec-state'); if (st) st.textContent = 'بكتب…';
+  let text = rec.text;
+  try { if (rec.session) text = (await rec.session.stop()) || rec.text; } catch {}
+  ui.rec = null;
+  text = (text || '').trim();
+  if (!text) { closeSheet(); toast('ما سمعتش حاجة. جرّب تاني وقرّب الموبايل.'); return; }
+  handleCapturedText(text, { source: 'voice', question: rec.question });
+}
+function openTextCapture(question = null, note = '') {
+  openSheet(`<h3>${question ? 'جاوب' : 'سجّل'}</h3>
+    ${note ? `<p class="muted small">${esc(note)}</p>` : ''}
+    ${question ? `<div class="q-quote">${esc(question.q)}</div>` : ''}
+    <form data-form="text-capture">
+      <div class="field"><textarea name="t" placeholder="${question ? 'اكتب إجابتك براحتك…' : 'اكتب أي حاجة، ولو أكتر من حاجة افصل بينهم بسطر جديد'}"></textarea></div>
+      <button class="btn primary block">حفظ</button>
+    </form>`);
+  ui.textQuestion = question;
+  setTimeout(() => $('#sheet textarea')?.focus(), 250);
+}
+function handleCapturedText(text, { source = 'text', question = null, direct = false } = {}) {
+  if (question) {
+    store.addItems([{ type: 'idea', text, question: question.q, questionId: question.id, source }]);
+    closeSheet();
+    toast('اتحفظت الإجابة كفكرة محتوى');
+    pickQuestion();
+    render();
+    return;
+  }
+  const items = parseCapture(text, ctx()).map((i) => ({ ...i, source }));
+  if (!items.length) { closeSheet(); return; }
+  if (direct || (items.length === 1 && source === 'text') || (source === 'voice' && store.settings().reviewVoice === false)) { saveParsed(items); return; }
+  ui.review = items;
+  ui.reviewRaw = text;
+  renderReview();
+}
+function renderReview() {
+  const items = ui.review;
+  openSheet(`<h3>اتسجل ${plural(items.length, 'حاجة واحدة', 'حاجتين', 'حاجات')}</h3>
+    <p class="muted small" style="margin-top:-6px">دوس على النوع تغيّره، أو عدّل الكلام لو المايك غلط.</p>
+    ${items.map((it, i) => `<div class="ri">
+      <div class="ri-top"><button class="tag ${it.type}" data-action="review-type" data-i="${i}">${TYPE_META[it.type].label}</button>
+      <button class="icon-btn" data-action="review-del" data-i="${i}" aria-label="شيل" style="width:36px;height:36px">${ICON.close}</button></div>
+      <textarea data-review-text="${i}" rows="2">${esc(it.text)}</textarea>
+      <div class="ri-meta">${it.dueLabel ? `<span>${esc(it.dueLabel)}</span>` : ''}${it.amount != null ? `<span>${fmtMoney(it.amount)} · ${esc(it.category || '')}</span>` : ''}</div>
+    </div>`).join('')}
+    <div class="btn-row" style="margin-top:14px"><button class="btn" data-action="review-cancel">إلغاء</button><button class="btn primary" data-action="review-save">حفظ${items.length > 1 ? ' الكل' : ''}</button></div>
+    <details style="margin-top:12px"><summary class="faint small">الكلام الأصلي</summary><p class="muted small">${esc(ui.reviewRaw)}</p></details>`);
+}
+function saveParsed(items) {
+  const created = store.addItems(items);
+  closeSheet();
+  const c = created[0];
+  const summary = created.length === 1 ? `اتسجلت ${TYPE_META[c.type].label}${c.dueLabel ? ' · ' + c.dueLabel : ''}${c.amount != null ? ' · ' + fmtMoney(c.amount) : ''}` : `اتسجل ${plural(created.length, 'حاجة', 'حاجتين', 'حاجات')}`;
+  toast(summary, () => { created.forEach((x) => store.removeItem(x.id)); render(); resync(); });
+  render();
+  resync();
+}
+
+// ——— تعديل عنصر ———
+function openEdit(id) {
+  const it = store.item(id);
+  if (!it) return;
+  const dueVal = it.due ? toLocalInput(new Date(it.due)) : '';
+  const money = it.type === 'expense' || it.type === 'income';
+  const goals = store.get().goals.filter((g) => !g.done || g.id === it.goalId);
+  openSheet(`<h3>تعديل</h3>
+  <form data-form="edit" data-id="${id}">
+    <div class="seg">${Object.entries(TYPE_META).map(([k, m]) => `<button type="button" class="${it.type === k ? 'on' : ''}" data-action="edit-type" data-k="${k}">${m.label}</button>`).join('')}</div>
+    <input type="hidden" name="type" value="${it.type}" />
+    <div class="field"><label>الكلام</label><textarea name="text">${esc(it.text)}</textarea></div>
+    ${it.question ? `<div class="field"><label>السؤال</label><div class="muted small">${esc(it.question)}</div></div>` : ''}
+    <div class="${it.type === 'task' ? '' : 'hidden'}" data-show="task">
+      <div class="field"><label>المعاد</label><input type="datetime-local" name="due" value="${dueVal}" /></div>
+      <div class="field"><label>الهدف</label><select name="goalId"><option value="">من غير هدف</option>${goals.map((g) => `<option value="${g.id}" ${it.goalId === g.id ? 'selected' : ''}>${esc(g.title)}</option>`).join('')}</select></div>
+    </div>
+    <div class="two ${money ? '' : 'hidden'}" data-show="money">
+      <div class="field"><label>المبلغ</label><input type="number" step="0.01" name="amount" value="${it.amount ?? ''}" /></div>
+      <div class="field"><label>التصنيف</label><input name="category" value="${esc(it.category || '')}" /></div>
+    </div>
+    <div class="btn-row"><button type="button" class="btn danger" data-action="delete" data-id="${id}">${ICON.trash} مسح</button><button class="btn primary">حفظ</button></div>
+    <p class="faint small" style="text-align:center">اتسجلت ${new Date(it.createdAt).toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short' })}</p>
+  </form>`);
+}
+function toLocalInput(d) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+// ——— توست ———
+let toastTimer;
+function toast(msg, undo) {
+  const t = $('#toast');
+  t.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button data-action="undo">تراجع</button>' : ''}`;
+  t._undo = undo;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), undo ? 5000 : 2600);
+}
+
+// ———————————————————————— الأحداث ————————————————————————
+async function resync() { try { await syncNotifications(store.get()); } catch (e) { console.error(e); } }
+let resyncTimer;
+function resyncSoon() { clearTimeout(resyncTimer); resyncTimer = setTimeout(resync, 800); }
+const keepScroll = (fn) => { const y = window.scrollY; fn(); window.scrollTo(0, y); };
+
+const actions = {
+  'capture-voice': () => startCapture(),
+  'rec-stop': () => stopCapture(),
+  'rec-cancel': () => closeSheet(),
+  'close-sheet': () => closeSheet(),
+  'toggle-prayer': (el) => { const k = el.dataset.k; const d = store.day(); store.updateDay({ prayers: { [k]: !d.prayers?.[k] } }); if (!d.prayers?.[k]) vibrate(15); keepScroll(render); },
+  'water-add': () => {
+    const d = store.day(); const n = (d.water || 0) + 1;
+    store.updateDay({ water: n }); vibrate(10); keepScroll(render);
+    toast(n === store.settings().waterGoal ? 'خلصت هدف المية النهارده' : `كوباية رقم ${n}`, () => { store.updateDay({ water: Math.max(0, store.day().water - 1) }); keepScroll(render); });
+  },
+  'toggle-food': (el) => { const k = el.dataset.k; const d = store.day(); store.updateDay({ food: { [k]: !d.food?.[k] } }); keepScroll(render); },
+  'open-azkar': (el) => { ui.azkarTab = el.dataset.tab; go('azkar'); },
+  'azkar-tab': (el) => { ui.azkarTab = el.dataset.k; render(); },
+  'toggle-done': (el) => {
+    const it = store.item(el.dataset.id);
+    store.updateItem(it.id, { done: !it.done, doneAt: !it.done ? new Date().toISOString() : null, star: it.done ? it.star : false });
+    keepScroll(render); resyncSoon();
+    if (!it.done) { vibrate(20); toast('برافو، خلصت', () => { store.updateItem(it.id, { done: false, doneAt: null, star: it.star }); keepScroll(render); }); }
+    if (sheetOpen() && $('#sheet form[data-form="goal"]')) goalSheet($('#sheet form').dataset.id);
+  },
+  'star': (el) => {
+    const it = store.item(el.dataset.id);
+    if (!it.star && store.get().items.filter((i) => i.type === 'task' && !i.done && i.star).length >= 3) { toast('خليهم 3 بس عشان تركز. شيل نجمة الأول.'); return; }
+    store.updateItem(it.id, { star: !it.star }); keepScroll(render);
+  },
+  'edit': (el) => openEdit(el.dataset.id),
+  'edit-type': (el) => {
+    const form = el.closest('form'); form.type.value = el.dataset.k;
+    form.querySelectorAll('[data-action="edit-type"]').forEach((b) => b.classList.toggle('on', b === el));
+    form.querySelector('[data-show="task"]').classList.toggle('hidden', el.dataset.k !== 'task');
+    form.querySelector('[data-show="money"]').classList.toggle('hidden', !['expense', 'income'].includes(el.dataset.k));
+  },
+  'delete': (el) => { const it = store.item(el.dataset.id); store.removeItem(it.id); closeSheet(); render(); resyncSoon(); toast('اتمسحت', () => { store.restoreItem(it); render(); resyncSoon(); }); },
+  'filter': (el) => { ui.filter = el.dataset.k; render(); },
+  'toggle-show-done': () => { ui.showDone = !ui.showDone; keepScroll(render); },
+  'review-type': (el) => {
+    const i = +el.dataset.i; const order = ['task', 'idea', 'expense', 'income', 'note']; const it = ui.review[i];
+    syncReviewText();
+    it.type = order[(order.indexOf(it.type) + 1) % order.length];
+    if ((it.type === 'expense' || it.type === 'income') && it.amount == null) { const re = classify(it.text, ctx()); it.amount = re.amount ?? null; it.category = it.type === 'expense' ? expenseCategory(normalize(it.text)) : 'دخل'; }
+    if (it.type === 'task' && !it.due) { const t = classify('مهمه ' + it.text, ctx()); if (t.due) { it.due = t.due; it.hasTime = t.hasTime; it.dueLabel = t.dueLabel; } }
+    renderReview();
+  },
+  'review-del': (el) => { syncReviewText(); ui.review.splice(+el.dataset.i, 1); if (!ui.review.length) closeSheet(); else renderReview(); },
+  'review-cancel': () => { ui.review = null; closeSheet(); },
+  'review-save': () => { syncReviewText(); const items = ui.review.filter((i) => i.text.trim()); ui.review = null; saveParsed(items); },
+  'undo': () => { const t = $('#toast'); if (t._undo) t._undo(); t._undo = null; t.classList.remove('show'); },
+  // التمرين
+  'w-tab': (el) => { ui.wTab = el.dataset.k; render(); },
+  'lib-cat': (el) => { ui.libCat = el.dataset.k; keepScroll(render); },
+  'ex-info': (el) => exerciseSheet(el.dataset.id),
+  'try-ex': (el) => { const id = el.dataset.id; closeSheet(); setTimeout(() => startPlayer({ single: id }), 60); },
+  'ex-done': (el) => { const i = el.dataset.i; const d = store.day(); store.updateDay({ workoutDone: { [i]: !d.workoutDone?.[i] } }); keepScroll(render); },
+  'workout-done': () => { const d = store.day(); store.updateDay({ workout: !d.workout }); keepScroll(render); resyncSoon(); if (!d.workout) toast('عاش، يوم كمان في البرنامج'); },
+  'pick-program': (el) => {
+    const p = programById(el.dataset.id);
+    if (p.id === store.settings().programId) return;
+    if (!confirm(`تبدأ "${p.name}" من النهارده؟`)) return;
+    store.updateSettings({ programId: p.id, programStart: todayKey() });
+    ui.wTab = 'today'; render(); toast('البرنامج اتغيّر');
+  },
+  'player-start': () => startPlayer(),
+  'player-close': () => { const p = ui.player; const finished = p && p.done; closeSheet(); render(); if (p && !finished && !p.single) toast('اللي خلصته اتحفظ. كمّل وقت ما تحب.'); },
+  'player-main': () => {
+    const p = ui.player; if (!p) return;
+    const ex = EXERCISES[p.blocks[p.i].id];
+    if (p.phase === 'work' && ex.kind !== 'reps') { p.paused = !p.paused; return renderPlayer(); }
+    vibrate(20); playerNext(); renderPlayer();
+  },
+  'player-skip': () => {
+    const p = ui.player; if (!p) return;
+    if (p.phase === 'rest' && p.restNext) { playerNext(); return renderPlayer(); }
+    if (p.i + 1 >= p.blocks.length) { playerFinish(); return renderPlayer(); }
+    p.i++; p.set = 1; p.paused = false; enterWork(); renderPlayer();
+  },
+  'player-prev': () => { const p = ui.player; if (!p) return; p.i = Math.max(0, p.phase === 'rest' || p.set > 1 ? p.i : p.i - 1); p.set = 1; p.paused = false; p.restNext = false; enterWork(); renderPlayer(); },
+  'player-how': () => { const p = ui.player; if (!p) return; p.how = !p.how; $('#sheet .how')?.classList.toggle('hidden', !p.how); },
+  // النوم
+  'bed': () => { store.mutate((s) => { s.sleep.push({ bed: new Date().toISOString(), wake: null }); if (s.sleep.length > 400) s.sleep.splice(0, s.sleep.length - 400); }); keepScroll(render); toast('تصبح على خير. الموبايل بعيد عن السرير'); },
+  'wake': () => {
+    const o = sleepOpen(); if (!o) return;
+    const h = (Date.now() - new Date(o.bed)) / 3600000;
+    store.mutate((s) => { const last = s.sleep[s.sleep.length - 1]; if (h > 16 || h < 0.5) s.sleep.pop(); else last.wake = new Date().toISOString(); });
+    keepScroll(render);
+    toast(h > 16 || h < 0.5 ? 'التسجيل ده مش منطقي، اتشال' : `نمت ${fmtHours(h)} ساعة. صباح الخير`);
+  },
+  'sleep-undo': () => { if (!confirm('تمسح آخر ليلة متسجلة؟')) return; store.mutate((s) => { s.sleep.pop(); }); render(); },
+  // الأهداف
+  'goal-new': () => goalSheet(null),
+  'goal-open': (el) => goalSheet(el.dataset.id),
+  'goal-toggle': (el) => { store.mutate((s) => { const g = s.goals.find((x) => x.id === el.dataset.id); if (g) g.done = !g.done; }); closeSheet(); render(); toast('اتحدّث الهدف'); },
+  'goal-del': (el) => {
+    const id = el.dataset.id; const g = store.get().goals.find((x) => x.id === id);
+    store.mutate((s) => { s.goals = s.goals.filter((x) => x.id !== id); });
+    closeSheet(); render();
+    toast('الهدف اتمسح (المهام فضلت)', () => { store.mutate((s) => { s.goals.push(g); }); render(); });
+  },
+  // المراجعة والفلوس
+  'review-to-tasks': () => {
+    const f = $('form[data-form="review"]'); if (!f) return;
+    const lines = f.next.value.split('\n').map((x) => x.replace(/^[\s\d.\-–•*]+/, '').trim()).filter(Boolean).slice(0, 5);
+    if (!lines.length) return toast('اكتب أهم 3 حاجات الأول');
+    saveReviewForm(f);
+    store.addItems(lines.map((text) => ({ type: 'task', text, star: false, source: 'review' })));
+    render(); toast(`اتعمل ${plural(lines.length, 'مهمة', 'مهمتين', 'مهام')}`);
+  },
+  'set-budget': () => {
+    const v = prompt('ميزانية الشهر كام؟', store.settings().budget || '');
+    if (v == null) return;
+    const n = Number(String(v).replace(/[^\d.]/g, ''));
+    store.updateSettings({ budget: isNaN(n) ? 0 : n }); render();
+  },
+  // المحتوى
+  'content-cat': (el) => { ui.contentCat = el.dataset.k; ui.qIndex = null; render(); },
+  'next-q': () => { pickQuestion(); render(); },
+  'answer-voice': () => startCapture({ question: questionPool().find((q) => q.id === ui.qIndex) }),
+  'answer-text': () => openTextCapture(questionPool().find((q) => q.id === ui.qIndex)),
+  'export-ideas': () => exportIdeas(),
+  // الأذكار
+  'zikr': (el) => {
+    const { period, id } = el.dataset; const max = +el.dataset.max;
+    const d = store.day(); const cur = (d.azkar?.[period]?.[id]) || 0;
+    if (cur >= max) return;
+    const next = cur + 1;
+    store.updateDay({ azkar: { [period]: { [id]: next } } });
+    vibrate(next === max ? 40 : 8);
+    const all = store.day().azkar?.[period] || {};
+    if (azkarFor(period).every((z) => (all[z.id] || 0) >= z.count)) {
+      store.updateDay({ [period === 'morning' ? 'azkarM' : 'azkarE']: true });
+      toast(period === 'morning' ? 'تقبّل الله. أذكار الصباح تمت' : 'تقبّل الله. أذكار المساء تمت');
+    }
+    keepScroll(render);
+  },
+  'reset-azkar': (el) => { const p = el.dataset.period; store.updateDay({ azkar: { [p]: Object.fromEntries(azkarFor(p).map((z) => [z.id, 0])) }, [p === 'morning' ? 'azkarM' : 'azkarE']: false }); render(); },
+  // الإعدادات
+  'perm': async () => { await requestPermission(); await resync(); hydrateSettings(); },
+  'test-notif': async () => { const p = await permissionState(); if (p !== 'granted') await requestPermission(); const ok = await testNotification(); toast(ok ? 'هيوصلك إشعار تجربة خلال ثواني' : 'لازم تفعّل الإشعارات الأول'); },
+  'locate': () => {
+    if (!navigator.geolocation) return toast('تحديد المكان مش متاح');
+    toast('بحدد مكانك…');
+    navigator.geolocation.getCurrentPosition((pos) => {
+      store.updateSettings({ cityId: 'custom', lat: +pos.coords.latitude.toFixed(4), lng: +pos.coords.longitude.toFixed(4) });
+      render(); resyncSoon(); toast('اتحدد مكانك');
+    }, () => toast('مقدرتش أحدد المكان. اختار المدينة من القايمة.'), { timeout: 15000 });
+  },
+  'export': () => shareText('نسخة Life OS', store.exportJSON(), `life-os-${todayKey()}.json`),
+  'import': () => $('#import-file').click(),
+  'reset': () => { if (confirm('هتمسح كل المهام والأفكار والعادات والإعدادات من الموبايل ده. متأكد؟')) { store.resetAll(); go('today'); resync(); toast('اتمسح كل حاجة'); } },
+  'onboard-done': async () => {
+    const f = $('#sheet form');
+    const city = CITIES.find((c) => c.id === f.city.value) || CITIES[0];
+    store.updateSettings({ name: f.name.value.trim(), cityId: city.id, lat: city.lat, lng: city.lng, sleepTime: f.sleep.value || '22:00', onboarded: true, programStart: todayKey() });
+    closeSheet(); render();
+    await requestPermission();
+    await resync();
+    toast('جاهز. دوس المايك وقول أول حاجة في دماغك');
+  },
+};
+
+function syncReviewText() {
+  document.querySelectorAll('[data-review-text]').forEach((ta) => { const i = +ta.dataset.reviewText; if (ui.review && ui.review[i]) ui.review[i].text = ta.value; });
+}
+function saveReviewForm(f) {
+  const wk = f.dataset.week;
+  store.mutate((s) => { s.reviews[wk] = { good: f.good.value.trim(), bad: f.bad.value.trim(), next: f.next.value.trim(), savedAt: new Date().toISOString() }; });
+}
+
+async function shareText(title, text, filename) {
+  const Share = window.capacitorShare && window.capacitorShare.Share;
+  if (isNative() && Share) { try { await Share.share({ title, text, dialogTitle: title }); return; } catch (e) { console.warn(e); } }
+  const blob = new Blob([text], { type: filename.endsWith('.json') ? 'application/json' : 'text/markdown' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = filename; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+function exportIdeas() {
+  const ideas = store.get().items.filter((i) => i.type === 'idea');
+  if (!ideas.length) return toast('لسه مفيش أفكار');
+  const md = ['# أفكار المحتوى — Life OS', `اتصدّرت ${new Date().toLocaleString('ar-EG')}`, '']
+    .concat(ideas.map((i, n) => `## ${n + 1}. ${i.question ? i.question : i.text.slice(0, 60)}\n\n${i.text}\n`)).join('\n');
+  shareText('أفكار المحتوى', md, `content-ideas-${todayKey()}.md`);
+}
+
+function onboarding() {
+  const s = store.settings();
+  openSheet(`<h3>أهلاً بيك في Life OS</h3>
+  <p class="muted small" style="margin-top:-4px">3 حاجات بس وتبدأ. كل بياناتك هتفضل على الموبايل ده.</p>
+  <form onsubmit="return false">
+    <div class="field"><label>اسمك (اختياري)</label><input name="name" value="${esc(s.name)}" /></div>
+    <div class="field"><label>مدينتك (لمواقيت الصلاة)</label><select name="city">${CITIES.map((c) => `<option value="${c.id}" ${c.id === s.cityId ? 'selected' : ''}>${c.name}</option>`).join('')}</select></div>
+    <div class="field"><label>عايز تنام الساعة كام؟</label><input name="sleep" type="time" value="${s.sleepTime}" /></div>
+    <button type="button" class="btn primary block" data-action="onboard-done">يلا نبدأ</button>
+  </form>`);
+}
+
+// ——— ربط الأحداث ———
+document.addEventListener('click', (e) => {
+  const nav = e.target.closest('[data-nav],[data-nav-to]');
+  if (nav) { go(nav.dataset.nav || nav.dataset.navTo); return; }
+  const sw = e.target.closest('[data-switch]');
+  if (sw) {
+    const path = sw.dataset.switch.split('.');
+    const cur = path.reduce((o, k) => o?.[k], store.settings());
+    const patch = {}; let o = patch;
+    path.forEach((k, i) => { if (i === path.length - 1) o[k] = cur === false; else { o[k] = {}; o = o[k]; } });
+    store.updateSettings(patch);
+    sw.classList.toggle('on', cur === false);
+    sw.setAttribute('aria-pressed', String(cur === false));
+    resyncSoon();
+    return;
+  }
+  const a = e.target.closest('[data-action]');
+  if (a && actions[a.dataset.action]) { e.preventDefault(); actions[a.dataset.action](a, e); }
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target.matches('[data-action="edit"]')) actions.edit(e.target);
+});
+$('#backdrop').addEventListener('click', () => { if (ui.player && !ui.player.done) return; ui.review = null; closeSheet(); if (ui.view === 'workout') render(); });
+
+document.addEventListener('submit', (e) => {
+  const f = e.target;
+  e.preventDefault();
+  const kind = f.dataset.form;
+  if (kind === 'quick') {
+    const v = f.q.value.trim(); if (!v) return;
+    f.q.value = '';
+    handleCapturedText(v, { source: 'text' });
+  } else if (kind === 'text-capture') {
+    const v = f.t.value.trim(); if (!v) return;
+    const q = ui.textQuestion; ui.textQuestion = null;
+    handleCapturedText(v, { source: 'text', question: q });
+  } else if (kind === 'edit') {
+    const id = f.dataset.id;
+    const type = f.type.value;
+    const patch = { type, text: f.text.value.trim() };
+    if (type === 'task') {
+      patch.due = f.due.value ? new Date(f.due.value).toISOString() : null;
+      patch.hasTime = !!f.due.value;
+      patch.dueLabel = f.due.value ? dayLabel(new Date(f.due.value)) + ' ' + fmtTime(new Date(f.due.value)) : null;
+      patch.goalId = f.goalId.value || null;
+    }
+    if (type === 'expense' || type === 'income') {
+      patch.amount = f.amount.value === '' ? null : Number(f.amount.value);
+      patch.category = f.category.value.trim() || (type === 'expense' ? expenseCategory(normalize(patch.text)) : 'دخل');
+    }
+    store.updateItem(id, patch);
+    closeSheet(); render(); resyncSoon(); toast('اتعدّل');
+  } else if (kind === 'goal') {
+    const title = f.title.value.trim(); if (!title) return;
+    const id = f.dataset.id;
+    const data = { title, why: f.why.value.trim(), due: f.due.value || '' };
+    let gid = id;
+    store.mutate((s) => {
+      if (id) Object.assign(s.goals.find((x) => x.id === id), data);
+      else { gid = uid(); s.goals.unshift({ id: gid, createdAt: new Date().toISOString(), done: false, ...data }); }
+    });
+    const nt = f.newTask?.value.trim();
+    if (nt) { store.addItems([{ type: 'task', text: nt, goalId: gid }]); goalSheet(gid); render(); toast('اتضافت المهمة للهدف'); return; }
+    closeSheet(); render(); toast(id ? 'اتحفظ' : 'الهدف اتضاف. اربط بيه مهامك');
+  } else if (kind === 'review') {
+    saveReviewForm(f); render(); toast('المراجعة اتحفظت');
+  }
+});
+
+document.addEventListener('input', (e) => {
+  if (e.target.matches('[data-input="search"]')) {
+    ui.search = e.target.value;
+    const pos = e.target.selectionStart;
+    render();
+    const s = $('[data-input="search"]'); s.focus(); try { s.setSelectionRange(pos, pos); } catch {}
+  }
+});
+
+document.addEventListener('change', (e) => {
+  const el = e.target;
+  if (el.id === 'import-file') {
+    const file = el.files[0]; if (!file) return;
+    file.text().then((t) => { store.importJSON(t); go('today'); resync(); toast('اترجعت البيانات'); }).catch((err) => toast(err.message || 'الملف ده مش سليم'));
+    el.value = '';
+    return;
+  }
+  const key = el.dataset.set; if (!key) return;
+  let val = el.value;
+  if (key === 'customQuestions') { store.mutate((s) => { s.customQuestions = val.split('\n').map((x) => x.trim()).filter(Boolean); }); return; }
+  if (el.type === 'number') { val = val === '' ? 0 : Number(val); if (isNaN(val)) return; }
+  if (key === 'cityId') {
+    const c = CITIES.find((x) => x.id === val);
+    store.updateSettings(c ? { cityId: c.id, lat: c.lat, lng: c.lng } : { cityId: 'custom' });
+    $('#coords')?.classList.toggle('hidden', val !== 'custom');
+  } else store.updateSettings({ [key]: val });
+  resyncSoon();
+});
+
+// ——— الإشعارات والروابط ———
+function handleLaunchUrl(url) {
+  if (!url) return;
+  if (/capture\/voice|action=voice/.test(url)) { go('today'); setTimeout(() => startCapture(), 350); }
+  else if (/capture\/text|action=text/.test(url)) { go('today'); setTimeout(() => openTextCapture(), 350); }
+  else if (/view=(inbox|tasks)/.test(url)) go('tasks');
+  else if (/view=content/.test(url)) go('content');
+  else if (/view=workout/.test(url)) go('workout');
+}
+
+onNotificationAction((e) => {
+  const extra = (e.notification && e.notification.extra) || {};
+  const id = e.actionId;
+  if (id === 'voice') { go('today'); setTimeout(() => startCapture(), 400); return; }
+  if (id === 'type') {
+    const v = (e.inputValue || '').trim();
+    if (v) handleCapturedText(v, { source: 'text', direct: true });
+    else { go('today'); setTimeout(() => openTextCapture(), 400); }
+    return;
+  }
+  if (id === 'drank') { const d = store.day(); store.updateDay({ water: (d.water || 0) + 1 }); render(); toast('كوباية مية زيادة'); return; }
+  if (id === 'done' && extra.itemId) { store.updateItem(extra.itemId, { done: true, doneAt: new Date().toISOString() }); render(); resyncSoon(); toast('برافو، خلصت'); return; }
+  if (id === 'snooze' && extra.itemId) { const d = new Date(Date.now() + 3600000); store.updateItem(extra.itemId, { due: d.toISOString(), hasTime: true, dueLabel: dayLabel(d) + ' ' + fmtTime(d) }); render(); resyncSoon(); toast('اتأجلت ساعة'); return; }
+  if (extra.kind === 'quick') { go('today'); setTimeout(() => startCapture(), 400); return; }
+  if (extra.open && extra.open.startsWith('azkar:')) { ui.azkarTab = extra.open.split(':')[1]; go('azkar'); return; }
+  if (extra.open === 'workout' || extra.kind === 'workout') { ui.wTab = 'today'; go('workout'); return; }
+  if (extra.kind === 'sleep' || extra.kind === 'windDown') { go('sleep'); return; }
+  if (extra.open === 'inbox') { go('tasks'); return; }
+  if (extra.kind === 'task' && extra.itemId) { go('tasks'); setTimeout(() => openEdit(extra.itemId), 300); return; }
+  go('today');
+});
+
+async function boot() {
+  render();
+  await initNotifications();
+  const App = window.capacitorApp && window.capacitorApp.App;
+  if (isNative() && App) {
+    App.addListener('appUrlOpen', (d) => handleLaunchUrl(d.url));
+    App.addListener('resume', () => { if (!sheetOpen()) render(); resync(); });
+    App.addListener('backButton', () => {
+      if (sheetOpen()) { ui.review = null; closeSheet(); if (ui.view === 'workout') render(); }
+      else if (SUBVIEWS.includes(ui.view)) go('more');
+      else if (ui.view !== 'today') go('today');
+      else App.minimizeApp ? App.minimizeApp() : App.exitApp();
+    });
+    try { const l = await App.getLaunchUrl(); if (l && l.url) handleLaunchUrl(l.url); } catch {}
+  } else {
+    handleLaunchUrl(location.search);
+    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && !sheetOpen()) render(); });
+  }
+  if (!store.settings().onboarded) onboarding();
+  resync();
+  let lastDay = todayKey();
+  setInterval(() => {
+    const k = todayKey();
+    if (k !== lastDay) { lastDay = k; if (!sheetOpen()) render(); resync(); return; }
+    const c = $('[data-countdown]');
+    if (c) {
+      const ms = +c.dataset.countdown - Date.now();
+      if (ms <= 0 && !sheetOpen() && ui.view === 'today') keepScroll(render); else c.textContent = countdown(ms);
+    }
+  }, 30000);
+}
+
+window.__lifeos = { store, render, go, VERSION, ui };
+boot();

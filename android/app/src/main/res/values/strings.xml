@@ -1,0 +1,14 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Life OS</string>
+    <string name="title_activity_main">Life OS</string>
+    <string name="package_name">com.lifeos.app</string>
+    <string name="custom_url_scheme">lifeos</string>
+    <string name="tile_label">سجّل فكرة</string>
+    <string name="sc_voice_short">سجّل بصوتك</string>
+    <string name="sc_voice_long">سجّل فكرة أو مهمة بصوتك</string>
+    <string name="sc_text_short">اكتب</string>
+    <string name="sc_text_long">اكتب فكرة أو مهمة</string>
+    <string name="sc_content_short">جلسة محتوى</string>
+    <string name="sc_content_long">جاوب سؤال محتوى</string>
+</resources>

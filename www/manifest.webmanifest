@@ -1,0 +1,23 @@
+{
+  "name": "Life OS — نظّم يومك",
+  "short_name": "Life OS",
+  "description": "مهام بالصوت، مواقيت الصلاة، الأذكار، التمرين، المية والنوم. كله على موبايلك.",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#FFFFFF",
+  "theme_color": "#FFFFFF",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "سجّل بصوتك", "short_name": "سجّل", "url": "./index.html?action=voice", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "اكتب حاجة", "short_name": "اكتب", "url": "./index.html?action=text", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "جلسة محتوى", "short_name": "محتوى", "url": "./index.html?view=content", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] }
+  ]
+}
