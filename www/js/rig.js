@@ -76,27 +76,7 @@ function blend(A, B, t) {
   return out;
 }
 
-const FOCUS_COLOR = '#E8463A';
-
-function focusPoint(pts, focus) {
-  const along = (f) => ({ x: lerp(pts.hip.x, pts.neck.x, f), y: lerp(pts.hip.y, pts.neck.y, f) });
-  switch (focus) {
-    case 'neck': return { ...pts.neck };
-    case 'shoulders': return { ...pts.sh };
-    case 'upperBack': return along(0.75);
-    case 'chest': return along(0.72);
-    case 'core': return along(0.35);
-    case 'lowerBack': return along(0.2);
-    case 'glutes': return { ...pts.hip };
-    case 'legs': return { x: lerp(pts.leg1[0].x, pts.leg1[1].x, 0.55), y: lerp(pts.leg1[0].y, pts.leg1[1].y, 0.55) };
-    case 'calves': return { x: lerp(pts.leg1[1].x, pts.leg1[2].x, 0.4), y: lerp(pts.leg1[1].y, pts.leg1[2].y, 0.4) };
-    case 'arms': return { x: lerp(pts.arm1[0].x, pts.arm1[1].x, 0.6), y: lerp(pts.arm1[0].y, pts.arm1[1].y, 0.6) };
-    case 'hips': return { ...pts.hip };
-    default: return null;
-  }
-}
-
-function propsSvg(props = []) {
+export function propsSvg(props = []) {
   const out = [];
   for (const pr of props) {
     if (pr === 'mat') out.push(`<rect x="22" y="${GROUND}" width="196" height="5" rx="2" fill="#CFE8F7"/>`);
@@ -112,39 +92,186 @@ function propsSvg(props = []) {
   return out.join('');
 }
 
-const seg = (pts, color, w) => `<polyline points="${pts.map((q) => `${q.x.toFixed(1)},${q.y.toFixed(1)}`).join(' ')}" fill="none" stroke="${color}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round"/>`;
+// ——— المانيكان: أجسام بحجم وظل، ومفاصل كروية، والعضلة الشغالة منوّرة بالأحمر ———
+const SKIN = { near: '#B4C6D5', nearDark: '#93AABE', far: '#D7E1E9', farDark: '#C3D1DC', joint: '#8AA2B6', line: 'rgba(19,40,60,.18)' };
+const MUSCLE = '#E0484B';
+const TORSO_FOCI = ['upperBack', 'chest', 'core', 'lowerBack', 'glutes'];
+const f1 = (n) => n.toFixed(1);
+const unit = (a, b) => { const dx = b.x - a.x, dy = b.y - a.y, l = Math.hypot(dx, dy) || 1; return { x: dx / l, y: dy / l, l }; };
+const off = (p, n, d) => ({ x: p.x + n.x * d, y: p.y + n.y * d });
+
+/** جزء من الجسم: كبسولة مسحوبة (أعرض من ناحية ورفيعة من التانية) + لمعة وظل تدي إحساس أسطواني */
+function capsule(a, b, ra, rb, fill, shade = true, extra = '') {
+  const u = unit(a, b);
+  const n = { x: -u.y, y: u.x };
+  const p1 = off(a, n, ra), p2 = off(b, n, rb), p3 = off(b, n, -rb), p4 = off(a, n, -ra);
+  let s = `<path d="M${f1(p1.x)} ${f1(p1.y)}L${f1(p2.x)} ${f1(p2.y)}L${f1(p3.x)} ${f1(p3.y)}L${f1(p4.x)} ${f1(p4.y)}Z" fill="${fill}"${extra}/>`
+    + `<circle cx="${f1(a.x)}" cy="${f1(a.y)}" r="${f1(ra)}" fill="${fill}"${extra}/><circle cx="${f1(b.x)}" cy="${f1(b.y)}" r="${f1(rb)}" fill="${fill}"${extra}/>`;
+  if (shade) {
+    // الضوء جاي من فوق-شمال: اللمعة على الناحية اللي الـ normal بتاعها بيبص لفوق
+    const lightSide = (n.y < 0 || (n.y === 0 && n.x < 0)) ? 1 : -1;
+    const h1 = off(a, n, ra * 0.42 * lightSide), h2 = off(b, n, rb * 0.42 * lightSide);
+    const d1 = off(a, n, -ra * 0.55 * lightSide), d2 = off(b, n, -rb * 0.55 * lightSide);
+    s += `<line x1="${f1(d1.x)}" y1="${f1(d1.y)}" x2="${f1(d2.x)}" y2="${f1(d2.y)}" stroke="#0E2236" stroke-opacity=".10" stroke-width="${f1(Math.min(ra, rb) * 0.7)}" stroke-linecap="round"/>`;
+    s += `<line x1="${f1(h1.x)}" y1="${f1(h1.y)}" x2="${f1(h2.x)}" y2="${f1(h2.y)}" stroke="#fff" stroke-opacity=".45" stroke-width="${f1(Math.min(ra, rb) * 0.45)}" stroke-linecap="round"/>`;
+  }
+  return s;
+}
+const ellipse = (c, rx, ry, angDeg, fill, extra = '') => `<ellipse cx="${f1(c.x)}" cy="${f1(c.y)}" rx="${f1(rx)}" ry="${f1(ry)}" transform="rotate(${f1(angDeg)} ${f1(c.x)} ${f1(c.y)})" fill="${fill}"${extra}/>`;
+const joint = (p, r, fill) => `<circle cx="${f1(p.x)}" cy="${f1(p.y)}" r="${f1(r)}" fill="${fill}"/><circle cx="${f1(p.x - r * 0.3)}" cy="${f1(p.y - r * 0.3)}" r="${f1(r * 0.35)}" fill="#fff" fill-opacity=".35"/>`;
+const glow = (inner) => `<g opacity=".9">${inner}</g>`;
+
+/** نقطة على منحنى العمود الفقري (من الحوض t=0 للرقبة t=1) واتجاهه */
+function spineAt(pts, t) {
+  const { hip: a, ctrl: c, neck: b } = pts;
+  const m = 1 - t;
+  const p = { x: m * m * a.x + 2 * m * t * c.x + t * t * b.x, y: m * m * a.y + 2 * m * t * c.y + t * t * b.y };
+  const d = { x: 2 * m * (c.x - a.x) + 2 * t * (b.x - c.x), y: 2 * m * (c.y - a.y) + 2 * t * (b.y - c.y) };
+  const ang = (Math.atan2(d.y, d.x) * 180) / Math.PI;
+  const l = Math.hypot(d.x, d.y) || 1;
+  // normal ناحية الضهر (في الجانبي المجسم باصص يمين، الضهر على الشمال)
+  const backN = { x: d.y / l, y: -d.x / l };
+  return { p, ang, backN };
+}
+
+function limbShapes(limb, toe, kind, col, colDark) {
+  const [root, mid, end] = limb;
+  let s = '';
+  if (kind === 'leg') {
+    s += capsule(root, mid, 8.2, 6.2, col);
+    s += capsule(mid, end, 6.0, 4.2, col);
+    if (toe) s += capsule(end, toe, 4.0, 2.8, colDark, false);
+    s += joint(mid, 4.6, colDark);
+  } else {
+    s += capsule(root, mid, 5.6, 4.4, col);
+    s += capsule(mid, end, 4.2, 3.2, col);
+    s += `<circle cx="${f1(end.x)}" cy="${f1(end.y)}" r="4.2" fill="${colDark}"/>`;
+    s += joint(mid, 3.4, colDark);
+  }
+  return s;
+}
+
+function torsoShapes(pts, col, colDark) {
+  const front = pts.front;
+  const pel = spineAt(pts, 0.06), abd = spineAt(pts, 0.38), ch = spineAt(pts, 0.7);
+  let s = '';
+  if (front) {
+    s += ellipse(pel.p, 12, 15, pel.ang, colDark);
+    s += capsule(spineAt(pts, 0.12).p, spineAt(pts, 0.6).p, 13, 15.5, col);
+    s += ellipse(ch.p, 16, 19, ch.ang, col);
+    s += ellipse(off(ch.p, { x: 0, y: -1 }, 3), 9, 13, ch.ang, '#fff', ' fill-opacity=".22"');
+  } else {
+    s += ellipse(off(pel.p, pel.backN, 1.5), 11.5, 10.5, pel.ang, colDark);
+    s += capsule(spineAt(pts, 0.14).p, spineAt(pts, 0.58).p, 9.2, 10.4, col);
+    s += ellipse(off(ch.p, ch.backN, 0.5), 16.5, 12.5, ch.ang, col);
+    s += ellipse(off(ch.p, ch.backN, -3), 10, 5, ch.ang, '#fff', ' fill-opacity=".25"');
+    // خط العمود الفقري الخفيف على الضهر
+    const sp1 = off(spineAt(pts, 0.15).p, spineAt(pts, 0.15).backN, 8.5), sp2 = off(spineAt(pts, 0.82).p, spineAt(pts, 0.82).backN, 10.5);
+    s += `<path d="M${f1(sp1.x)} ${f1(sp1.y)}L${f1(sp2.x)} ${f1(sp2.y)}" stroke="${SKIN.line}" stroke-width="1.2" stroke-linecap="round" fill="none"/>`;
+  }
+  return { s, pel, abd, ch };
+}
+
+function headShapes(pts, col) {
+  const neckBase = pts.neck;
+  const u = unit(neckBase, pts.headC);
+  const headAng = (Math.atan2(u.y, u.x) * 180) / Math.PI + 90;
+  let s = capsule(neckBase, off(neckBase, u, 9), 4.6, 4.2, col, false);
+  s += ellipse(pts.headC, pts.front ? 9.5 : 10, 11.5, headAng, col);
+  if (!pts.front) {
+    // الوش لقدام (يمين المجسم): أنف وفك بسيط، والودن عشان يبان اتجاه الراس
+    const n = { x: -u.y, y: u.x }; // عمودي على اتجاه الرقبة
+    const faceN = n.x > 0 ? n : { x: -n.x, y: -n.y };
+    const nose = off(off(pts.headC, faceN, 10.2), u, -1);
+    s += `<circle cx="${f1(nose.x)}" cy="${f1(nose.y)}" r="2.2" fill="${col}"/>`;
+    const ear = off(pts.headC, faceN, -1.5);
+    s += `<ellipse cx="${f1(ear.x)}" cy="${f1(ear.y)}" rx="2" ry="3" transform="rotate(${f1(headAng)} ${f1(ear.x)} ${f1(ear.y)})" fill="${SKIN.nearDark}"/>`;
+  }
+  s += `<ellipse cx="${f1(pts.headC.x - 3)}" cy="${f1(pts.headC.y - 4)}" rx="3.5" ry="4.5" fill="#fff" fill-opacity=".35"/>`;
+  return s;
+}
+
+/** العضلة الشغالة: شكل أحمر على الجزء الصح من الجسم */
+function muscleShapes(pts, focus, parts) {
+  if (!focus) return '';
+  const { pel, abd, ch } = parts;
+  const front = pts.front;
+  const leg = pts.leg1, arm = pts.arm1;
+  const lerpP = (a, b, t) => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t });
+  const fwd = (sp, d) => off(sp.p, sp.backN, -d), bck = (sp, d) => off(sp.p, sp.backN, d);
+  switch (focus) {
+    case 'neck': return glow(capsule(pts.neck, off(pts.neck, unit(pts.neck, pts.headC), 8), 4.2, 3.8, MUSCLE, false));
+    case 'shoulders': return glow(`<circle cx="${f1(pts.arm1[0].x)}" cy="${f1(pts.arm1[0].y)}" r="6.5" fill="${MUSCLE}"/>`);
+    case 'upperBack': return glow(front ? ellipse(off(ch.p, { x: 0, y: -1 }, 4), 13, 7, ch.ang + 90, MUSCLE) : ellipse(bck(ch, 6), 12, 6, ch.ang, MUSCLE));
+    case 'chest': return glow(front ? ellipse(off(ch.p, { x: 0, y: -1 }, 5), 12, 6, ch.ang + 90, MUSCLE) : ellipse(fwd(ch, 6), 9, 5.5, ch.ang, MUSCLE));
+    case 'core': return glow(front ? capsule(spineAt(pts, 0.18).p, spineAt(pts, 0.56).p, 7, 8, MUSCLE, false) : capsule(fwd(spineAt(pts, 0.18), 5), fwd(spineAt(pts, 0.56), 5.5), 4.5, 5, MUSCLE, false));
+    case 'lowerBack': return glow(front ? capsule(spineAt(pts, 0.1).p, spineAt(pts, 0.36).p, 8, 8, MUSCLE, false) : capsule(bck(spineAt(pts, 0.12), 5), bck(spineAt(pts, 0.4), 5.5), 4.5, 4.8, MUSCLE, false));
+    case 'glutes': return glow(front ? ellipse(pel.p, 10, 9, pel.ang, MUSCLE) : ellipse(bck(pel, 4), 8, 7.5, pel.ang, MUSCLE));
+    case 'hips': {
+      if (front) return glow(ellipse(pel.p, 9, 8, pel.ang, MUSCLE));
+      // عضلة الحوض الأمامية (iliopsoas) في الرجل اللي راجعة لورا، وهي اللي بتتشد
+      const back = pts.leg2[1].x < pts.leg1[1].x ? pts.leg2 : pts.leg1;
+      return glow(capsule(fwd(pel, 3), lerpP(back[0], back[1], 0.45), 4.6, 4.2, MUSCLE, false));
+    }
+    case 'legs': return glow(capsule(lerpP(leg[0], leg[1], 0.12), lerpP(leg[0], leg[1], 0.86), 7, 5.4, MUSCLE, false) + (front ? capsule(lerpP(pts.leg2[0], pts.leg2[1], 0.12), lerpP(pts.leg2[0], pts.leg2[1], 0.86), 7, 5.4, MUSCLE, false) : ''));
+    case 'hamstrings': {
+      // خلفية الفخد: الناحية اللي ورا الرجل (اتجاه الفخد − 90°)
+      const u = unit(leg[0], leg[1]);
+      const ang = Math.atan2(u.x, u.y) - Math.PI / 2;
+      const bn = { x: Math.sin(ang), y: Math.cos(ang) };
+      return glow(capsule(off(lerpP(leg[0], leg[1], 0.12), bn, 3), off(lerpP(leg[0], leg[1], 0.9), bn, 2.4), 4.8, 3.8, MUSCLE, false));
+    }
+    case 'calves': return glow(capsule(lerpP(leg[1], leg[2], 0.12), lerpP(leg[1], leg[2], 0.62), 5.4, 4.4, MUSCLE, false));
+    case 'arms': return glow(capsule(lerpP(arm[0], arm[1], 0.15), lerpP(arm[0], arm[1], 0.9), 4.8, 4, MUSCLE, false) + (front ? capsule(lerpP(pts.arm2[0], pts.arm2[1], 0.15), lerpP(pts.arm2[0], pts.arm2[1], 0.9), 4.8, 4, MUSCLE, false) : ''));
+    default: return '';
+  }
+}
 
 /** يرسم وضع واحد كـ SVG (أجزاء جوه <g>) */
 export function drawPose(pose, anim = {}) {
   const pts = solve(pose, anim.solve || {});
-  const near = '#1A6FB0', far = '#8CC8EE';
-  const limbW = 8.5;
   let s = '';
-  // الأطراف البعيدة الأول
+  // ظل على الأرض تحت الجسم
+  const lows = [...pts.leg1, ...pts.leg2, ...pts.arm1, ...pts.arm2, pts.hip, pts.toe1, pts.toe2].filter((q) => q && q.y > GROUND - 14);
+  if (lows.length && !anim.solve?.anchorHipY && !anim.overhead) {
+    const xs = lows.map((q) => q.x);
+    const cx = (Math.min(...xs) + Math.max(...xs)) / 2, rx = Math.max(18, (Math.max(...xs) - Math.min(...xs)) / 2 + 12);
+    s += `<ellipse cx="${f1(cx)}" cy="${GROUND + 1}" rx="${f1(rx)}" ry="4" fill="#13283C" fill-opacity=".09"/>`;
+  }
   if (!pts.front) {
-    s += seg(pts.leg2.concat(pts.toe2 ? [pts.toe2] : []), far, limbW);
-    s += seg(pts.arm2, far, limbW - 1);
+    // الناحية البعيدة الأول (أفتح، كأنها ورا)
+    s += limbShapes(pts.leg2, pts.toe2, 'leg', SKIN.far, SKIN.farDark);
+    s += limbShapes(pts.arm2, null, 'arm', SKIN.far, SKIN.farDark);
   }
-  // الجذع
-  s += `<path d="M${pts.hip.x.toFixed(1)} ${pts.hip.y.toFixed(1)} Q${pts.ctrl.x.toFixed(1)} ${pts.ctrl.y.toFixed(1)} ${pts.neck.x.toFixed(1)} ${pts.neck.y.toFixed(1)}" fill="none" stroke="${near}" stroke-width="${pts.front ? 22 : 15}" stroke-linecap="round"/>`;
+  const torso = torsoShapes(pts, SKIN.near, SKIN.nearDark);
   if (pts.front) {
-    s += seg(pts.leg2, near, limbW + 1) + seg(pts.leg1, near, limbW + 1);
-    s += seg(pts.arm2, near, limbW) + seg(pts.arm1, near, limbW);
+    s += limbShapes(pts.leg2, null, 'leg', SKIN.near, SKIN.nearDark) + limbShapes(pts.leg1, null, 'leg', SKIN.near, SKIN.nearDark);
+    s += torso.s;
+    s += limbShapes(pts.arm2, null, 'arm', SKIN.near, SKIN.nearDark) + limbShapes(pts.arm1, null, 'arm', SKIN.near, SKIN.nearDark);
+    s += headShapes(pts, SKIN.near);
   } else {
-    s += seg(pts.leg1.concat(pts.toe1 ? [pts.toe1] : []), near, limbW);
+    s += torso.s;
+    if (TORSO_FOCI.includes(anim.focus)) s += muscleShapes(pts, anim.focus, torso);
+    s += limbShapes(pts.leg1, pts.toe1, 'leg', SKIN.near, SKIN.nearDark);
+    s += headShapes(pts, SKIN.near);
+    s += joint(pts.sh, 5.2, SKIN.nearDark);
+    s += limbShapes(pts.arm1, null, 'arm', SKIN.near, SKIN.nearDark);
   }
-  s += `<circle cx="${pts.headC.x.toFixed(1)}" cy="${pts.headC.y.toFixed(1)}" r="${L.head}" fill="${near}"/>`;
-  if (!pts.front) s += seg(pts.arm1, near, limbW - 0.5);
-  const fp = anim.focus ? focusPoint(pts, anim.focus) : null;
-  if (fp) s += `<circle cx="${fp.x.toFixed(1)}" cy="${fp.y.toFixed(1)}" r="7" fill="${FOCUS_COLOR}" opacity=".9"/><circle cx="${fp.x.toFixed(1)}" cy="${fp.y.toFixed(1)}" r="13" fill="${FOCUS_COLOR}" opacity=".18"/>`;
+  if (pts.front || !TORSO_FOCI.includes(anim.focus) || anim.focus === 'neck') s += muscleShapes(pts, anim.focus, torso);
   return s;
+}
+
+/** الأرضية: خط أرض للجانبي، أو مرتبة من فوق لتمارين النوم على البطن */
+export function groundSvg(anim) {
+  if (anim.overhead) return `<rect x="66" y="6" width="108" height="190" rx="14" fill="#C9DCEA" fill-opacity=".55"/><rect x="66" y="6" width="108" height="190" rx="14" fill="none" stroke="#13283C" stroke-opacity=".06"/>`;
+  return `<line x1="10" y1="${GROUND + 0.5}" x2="230" y2="${GROUND + 0.5}" stroke="#13283C" stroke-opacity=".08" stroke-width="1.5"/>`;
 }
 
 /** بيشغّل أنيميشن تمرين جوه عنصر. يرجع دالة إيقاف. */
 export function playExercise(el, anim, { size = '100%', paused = false } = {}) {
   if (!anim || !anim.keys || !anim.keys.length) { el.innerHTML = ''; return () => {}; }
   el.innerHTML = `<svg viewBox="0 0 ${W} 200" width="${size}" role="img" aria-label="أنيميشن التمرين" style="display:block;max-width:100%">
-    <line x1="10" y1="${GROUND + 0.5}" x2="230" y2="${GROUND + 0.5}" stroke="#E3EAF0" stroke-width="1.5"/>
+    ${groundSvg(anim)}
     ${propsSvg(anim.props)}<g class="fig"></g></svg>`;
   const g = el.querySelector('.fig');
   const keys = anim.keys;
@@ -174,5 +301,5 @@ export function playExercise(el, anim, { size = '100%', paused = false } = {}) {
 export function thumbSvg(anim) {
   if (!anim) return '';
   const k = anim.keys[Math.min(1, anim.keys.length - 1)];
-  return `<svg viewBox="0 0 ${W} 200" aria-hidden="true"><line x1="10" y1="${GROUND + 0.5}" x2="230" y2="${GROUND + 0.5}" stroke="#E3EAF0" stroke-width="2"/>${propsSvg(anim.props)}<g>${drawPose(k, anim)}</g></svg>`;
+  return `<svg viewBox="0 0 ${W} 200" aria-hidden="true">${groundSvg(anim)}${propsSvg(anim.props)}<g>${drawPose(k, anim)}</g></svg>`;
 }

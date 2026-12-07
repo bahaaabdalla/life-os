@@ -64,14 +64,14 @@ export const EXERCISES = {
     how: ['نام على بطنك وجبهتك على فوطة.', 'ارفع دراعاتك شكل Y، بعدين T، بعدين W.', 'إبهامك لفوق والرقبة محايدة.'],
     mistakes: ['إنك ترفع راسك.', 'إنك تستخدم ضهرك السفلي بدل الكتف.'],
     why: 'أهم تمرين لتقويم الكتف المدوّر. (الشكل من فوق)',
-    anim: { keys: [mirrorFront({ ...FRONT, a1: 152, f1: 152 }), mirrorFront({ ...FRONT, a1: 90, f1: 90 }), mirrorFront({ ...FRONT, a1: 58, f1: 138 })], tempo: 900, hold: 600 },
+    anim: { keys: [mirrorFront({ ...FRONT, a1: 152, f1: 152 }), mirrorFront({ ...FRONT, a1: 90, f1: 90 }), mirrorFront({ ...FRONT, a1: 58, f1: 138 })], overhead: true, solve: { top: true, topPad: 4 }, tempo: 900, hold: 600 },
   },
   reverse_angel: {
     cat: 'posture', name: 'ملاك الجليد العكسي', en: 'Reverse Snow Angel', kind: 'reps', focus: 'upperBack',
     how: ['على بطنك، دراعاتك جنبك.', 'ارفعهم شوية وحرّكهم في نص دايرة لحد فوق راسك.', 'ارجع ببطء.'],
     mistakes: ['إن الدراع ينزل يلمس الأرض في النص.'],
     why: 'تحمّل للكتف الخلفي. (الشكل من فوق)',
-    anim: { keys: [mirrorFront({ ...FRONT, a1: 18, f1: 18 }), mirrorFront({ ...FRONT, a1: 165, f1: 165 })], tempo: 1500, hold: 300 },
+    anim: { keys: [mirrorFront({ ...FRONT, a1: 18, f1: 18 }), mirrorFront({ ...FRONT, a1: 165, f1: 165 })], overhead: true, solve: { top: true, topPad: 4 }, tempo: 1500, hold: 300 },
   },
   doorway_stretch: {
     cat: 'posture', name: 'فرد الصدر على الباب', en: 'Doorway Pec Stretch', kind: 'hold', focus: 'chest',
@@ -234,7 +234,7 @@ export const EXERCISES = {
     anim: { keys: [{ t: 180, a1: 6, f1: 10, a2: -4, f2: 4, l1: 90, s1: 0, l2: 342, s2: 270, ft2: 0 }, { t: 176, a1: 176, f1: 178, a2: 174, f2: 176, l1: 80, s1: 352, l2: 326, s2: 270, ft2: 0 }], props: ['mat'], tempo: 1400, hold: 1000 },
   },
   hamstring_seated: {
-    cat: 'mobility', name: 'إطالة الخلفية', en: 'Seated Hamstring', kind: 'hold', focus: 'legs',
+    cat: 'mobility', name: 'إطالة الخلفية', en: 'Seated Hamstring', kind: 'hold', focus: 'hamstrings',
     how: ['اقعد ورجليك ممدودة قدامك.', 'انزل بصدرك لقدام وضهرك مفرود.', 'وقف عند أول شد.'],
     mistakes: ['إنك تدوّر ضهرك عشان توصل لصوابعك.'],
     why: 'الخلفية المشدودة بتشد الضهر.',

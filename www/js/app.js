@@ -10,7 +10,7 @@ import { QUESTIONS, QUESTION_CATEGORIES } from './data/questions.js';
 import { playExercise, thumbSvg } from './rig.js';
 import { ICON } from './icons.js';
 
-export const VERSION = '1.4.0';
+export const VERSION = '1.5.0';
 
 // ———————————————————————— أدوات ————————————————————————
 const $ = (s, el = document) => el.querySelector(s);
@@ -366,7 +366,7 @@ function workoutToday() {
     ${session.blocks.map((bl, i) => {
       const ex = EXERCISES[bl.id];
       return `<div class="ex-row">
-        <button class="ex-thumb" data-action="ex-info" data-id="${bl.id}" aria-label="${esc(ex.name)}">${thumbSvg(ex.anim)}</button>
+        <button class="ex-thumb" data-action="ex-info" data-id="${bl.id}" aria-label="${esc(ex.name)}">${thumbSvg({ ...ex.anim, focus: ex.focus })}</button>
         <button style="text-align:start" data-action="ex-info" data-id="${bl.id}"><span class="ex-name">${esc(ex.name)}</span><span class="ex-target">${targetLabel(bl)}</span></button>
         <button class="check ${doneMap[i] ? 'on' : ''}" data-action="ex-done" data-i="${i}" aria-label="خلصت التمرين ده" aria-pressed="${!!doneMap[i]}">${ICON.check}</button>
       </div>`;
@@ -384,7 +384,7 @@ function workoutLibrary() {
   <div class="scroller" style="padding-top:14px">${CATEGORIES.map((x) => `<button class="chip ${x.id === cat ? 'on' : ''}" data-action="lib-cat" data-k="${x.id}">${x.name}</button>`).join('')}</div>
   <section class="sec" style="border-top:0;padding-top:10px">
     ${secTitle(esc(c.name), `${list.length} تمارين · ${esc(c.hint)}`)}
-    <div class="lib">${list.map(([id, e]) => `<button data-action="ex-info" data-id="${id}"><span class="ex-thumb">${thumbSvg(e.anim)}</span><span>${esc(e.name)}</span></button>`).join('')}</div>
+    <div class="lib">${list.map(([id, e]) => `<button data-action="ex-info" data-id="${id}"><span class="ex-thumb">${thumbSvg({ ...e.anim, focus: e.focus })}</span><span>${esc(e.name)}</span></button>`).join('')}</div>
   </section>`;
 }
 
@@ -414,7 +414,7 @@ function exerciseSheet(id) {
       <b>ليه</b><p class="muted" style="margin:4px 0 0">${esc(ex.why)}</p>
     </div>
     <div class="btn-row" style="margin-top:18px"><button class="btn primary" data-action="try-ex" data-id="${id}">${ICON.play} جرّبه دلوقتي</button></div>`, { full: true });
-  ui.sheetStop = playExercise($('#ex-anim'), ex.anim);
+  ui.sheetStop = playExercise($('#ex-anim'), { ...ex.anim, focus: ex.focus });
 }
 
 // ——— مشغّل التمرين ———
@@ -532,7 +532,7 @@ function renderPlayer() {
       <button class="btn ${p.phase === 'work' && curEx.kind === 'reps' ? 'primary' : p.phase === 'work' ? 'sky' : ''}" data-action="player-main">${main}</button>
       <button class="icon-btn" data-action="player-skip" aria-label="التمرين الجاي">${ICON.next}</button>
     </div></div>`, { full: true });
-  ui.sheetStop = playExercise($('#p-anim'), ex.anim, { paused: p.paused });
+  ui.sheetStop = playExercise($('#p-anim'), { ...ex.anim, focus: ex.focus }, { paused: p.paused });
 }
 
 function stopPlayer() {
