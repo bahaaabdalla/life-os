@@ -99,7 +99,11 @@ const RX = {
   expense: /(صرفت|دفعت|اشتريت|حاسبت|اتصرف|دفعنا|اشترينا|جبت .{0,25}ب ?\d|كلفني|كلفتني)/,
   money: /(\d+(?:\.\d+)?\s*(?:جنيه|ج(?=\s|$)|ج\.م|egp|le|pound|دولار|\$|الف|الاف|ريال))|(?:بـ?\s*\d{2,})/,
   idea: /(فكره|فكرة|محتوي|فيديو|ريل|ريلز|بوست|هوك|سكريبت|كورس|كاروسيل|بودكاست|ستوري|اتكلم عن|اعمل محتوي|نزل محتوي|تريند|سلسله|كونتنت|content|reel)/,
-  task: /(لازم|محتاج|افتكر|فكرني|ذكرني|متنساش|ماتنساش|كلم|اكلم|اتصل|ابعت|اعمل|اروح|روح|اشتري|ادفع|اخلص|خلص|راجع|اراجع|جهز|اجهز|اكتب|صلح|اصلح|قابل|اقابل|اجيب|هات|مهمه|ميعاد|معاد|احجز|اسلم|اذاكر|انزل|اسجل|اصور|اتعلم|ميتنج|meeting|call)/,
+  task: /(لازم|محتاج|افتكر|فكرني|ذكرني|متنساش|ماتنساش|كلم|اكلم|اتصل|ابعت|اعمل|اروح|روح|اشتري|ادفع|اخلص|خلص|راجع|اراجع|جهز|اجهز|اكتب|صلح|اصلح|قابل|اقابل|اجيب|هات|مهمه|ميعاد|معاد|احجز|اسلم|اذاكر|انزل|اسجل|اصور|اتعلم|اشحن|ميتنج|meeting|call)/,
+  // كلام عن حاجة حصلت (مش مهمة): "نمت متأخر"، "كنت تعبان"
+  past: /(?:^|\s)(نمت|صحيت|كنت|حاسس|حسيت|روحت|رحت|قريت|شفت|اكلت)(?=\s|$)/,
+  // فعل في الأول: "اصور الريل"، "اكتب الكابشن" = شغل لازم يتعمل
+  leadVerb: /^(?:لازم\s+|محتاج\s+)?(اصور|اكتب|انزل|انشر|اسجل|ابعت|اسلم|اخلص|اجهز|اعدل|اراجع)(?=\s|$)/,
 };
 
 const EXPENSE_CATEGORIES = [
@@ -190,7 +194,7 @@ export function extractDue(textNorm, ctx = {}) {
   // 2) اليوم
   let dayOffset = null;
   if (/\sبعد\s?بكره\s/.test(t)) dayOffset = 2;
-  else if (/\s(?:بكره|بكرا|غدا)\s/.test(t)) dayOffset = 1;
+  else if (/\s(?:بكره|بكرا)\s/.test(t)) dayOffset = 1; // "غدا" في المصري = الأكل، مش بكرة
   else if (/\s(?:النهارده|انهارده|النهاردا|اليوم)\s/.test(t)) dayOffset = 0;
   else {
     for (const [wd, rx] of WEEKDAYS) {
@@ -300,11 +304,18 @@ export function classify(text, ctx = {}) {
   const hasMoney = RX.money.test(n) || amount != null;
   const due = extractDue(n, ctx);
 
+  // مبلغ + حاجة بنصرف عليها من غير فعل: "تاكسي 75"، "الكهربا 600 جنيه"
+  const cat = expenseCategory(n);
+  const bareExpense = amount != null && cat !== 'متفرقات' && !due.hasTime;
+
   let type = 'note';
   if (RX.income.test(n) && hasMoney) type = 'income';
   else if (RX.expense.test(n) && hasMoney) type = 'expense';
-  else if (RX.idea.test(n) && !(due.hasTime && /(لازم|ميعاد|معاد|ميتنج|اسلم|ابعت)/.test(n))) type = 'idea';
-  else if (RX.task.test(n) || due.due) type = 'task';
+  else if (RX.idea.test(n) && !RX.leadVerb.test(n) && !due.due) type = 'idea';
+  else if (RX.task.test(n) || RX.leadVerb.test(n)) type = 'task';
+  else if (bareExpense) type = 'expense';
+  else if (RX.idea.test(n)) type = 'idea';
+  else if (due.due && !(RX.past.test(n) && !due.hasTime)) type = 'task';
 
   const item = { type, text: String(text).trim() };
   if (type === 'expense' || type === 'income') {

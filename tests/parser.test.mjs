@@ -127,3 +127,21 @@ test('ملاحظة عادية', () => {
 test('كلام فاضي ما يطلعش عناصر', () => {
   assert.equal(parseCapture('   ', ctx).length, 0);
 });
+
+// ——— v2.0 ———
+test('v2: مبلغ + حاجة بنصرف عليها من غير فعل = مصروف', () => {
+  const a = classify('تاكسي 75', ctx);
+  assert.equal(a.type, 'expense'); assert.equal(a.amount, 75);
+  assert.equal(classify('المحفظة فيها 500', ctx).type, 'note');
+});
+test('v2: "غدا" في المصري أكل مش بكرة', () => {
+  const a = classify('غدا مع الشغل 180', ctx);
+  assert.equal(a.type, 'expense'); assert.equal(a.due, undefined);
+});
+test('v2: فعل في الأول يخلي "الريل" مهمة مش فكرة', () => {
+  assert.equal(classify('اصور الريل بكرة الصبح', ctx).type, 'task');
+  assert.equal(classify('ريل عن غلطات المصممين', ctx).type, 'idea');
+});
+test('v2: حكاية عن اللي حصل النهارده = ملاحظة', () => {
+  assert.equal(classify('النهاردة نمت متأخر وحاسس اني تعبان', ctx).type, 'note');
+});

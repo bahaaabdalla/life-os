@@ -1,6 +1,6 @@
 // أيقونات Life OS: ستايل خاص — خط حبر واضح + شكل لبني مُزاح (duotone offset).
 // كل أيقونة 24×24. الـ fill اللبني بيعطي الهوية، والخط بياخد لون العنصر (currentColor).
-const S = (inner) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true">${inner}</svg>`;
+const S = (inner) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
 const SKY = 'fill="var(--sky-tint)" stroke="none"';
 
 export const ICON = {
@@ -32,5 +32,8 @@ export const ICON = {
   timer: S(`<rect x="12" y="11" width="8" height="8" ${SKY}/><circle cx="12" cy="13" r="7.5"/><path d="M12 13V9M9.5 2.5h5"/>`),
   trash: S(`<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>`),
   send: S(`<path d="M20 12H5M10 6l-6 6 6 6"/>`),
+  sound: S(`<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z" ${SKY}/><path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4zM15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/>`),
+  keyboard: S(`<rect x="5" y="9" width="16" height="9" rx="2" ${SKY}/><rect x="3" y="6.5" width="18" height="11" rx="2.5"/><path d="M7 10.5h.01M10 10.5h.01M13 10.5h.01M16 10.5h.01M8 14h8"/>`),
+  mute: S(`<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4zM16 9.5l5 5M21 9.5l-5 5"/>`),
   info: S(`<circle cx="12" cy="12" r="8.5"/><path d="M12 11v6M12 7.5v.5"/>`),
 };

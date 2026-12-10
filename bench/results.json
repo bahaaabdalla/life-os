@@ -1,0 +1,162 @@
+{
+  "date": "2026-12-10T01:55:25.342Z",
+  "parser": {
+    "dev": {
+      "fully": 100,
+      "segments": 100,
+      "type": 100,
+      "amount": 100,
+      "due": 100
+    },
+    "holdout": {
+      "fully": 91.4,
+      "segments": 100,
+      "type": 91.9,
+      "amount": 87.5,
+      "due": 100
+    }
+  },
+  "voice": {
+    "lifevoice": {
+      "module": "js/voice.js",
+      "mock": "lifevoice",
+      "sessions": 40,
+      "hangPct": 0,
+      "exactTextPct": 100,
+      "duplicatedPct": 0,
+      "lostWordsPct": 0,
+      "stopLatencyMs": {
+        "p50": 11,
+        "p95": 13,
+        "max": 13
+      },
+      "leakedListenersAfter": 0,
+      "byKind": {
+        "long-silence": {
+          "n": 5,
+          "hang": 0,
+          "exact": 5
+        },
+        "continuous": {
+          "n": 8,
+          "hang": 0,
+          "exact": 8
+        },
+        "nothing": {
+          "n": 10,
+          "hang": 0,
+          "exact": 10
+        },
+        "stop-mid-word": {
+          "n": 9,
+          "hang": 0,
+          "exact": 9
+        },
+        "pauses": {
+          "n": 8,
+          "hang": 0,
+          "exact": 8
+        }
+      }
+    },
+    "broken": {
+      "module": "js/voice.js",
+      "mock": "broken",
+      "sessions": 40,
+      "hangPct": 0,
+      "exactTextPct": 67.5,
+      "duplicatedPct": 0,
+      "lostWordsPct": 32.5,
+      "stopLatencyMs": {
+        "p50": 2500,
+        "p95": 2501,
+        "max": 2501
+      },
+      "leakedListenersAfter": 0,
+      "byKind": {
+        "long-silence": {
+          "n": 5,
+          "hang": 0,
+          "exact": 0
+        },
+        "continuous": {
+          "n": 8,
+          "hang": 0,
+          "exact": 8
+        },
+        "nothing": {
+          "n": 10,
+          "hang": 0,
+          "exact": 10
+        },
+        "stop-mid-word": {
+          "n": 9,
+          "hang": 0,
+          "exact": 9
+        },
+        "pauses": {
+          "n": 8,
+          "hang": 0,
+          "exact": 0
+        }
+      }
+    },
+    "broken-silent": {
+      "module": "js/voice.js",
+      "mock": "broken-silent",
+      "sessions": 40,
+      "hangPct": 0,
+      "exactTextPct": 25,
+      "duplicatedPct": 0,
+      "lostWordsPct": 75,
+      "stopLatencyMs": {
+        "p50": 2500,
+        "p95": 2501,
+        "max": 2501
+      },
+      "leakedListenersAfter": 0,
+      "byKind": {
+        "long-silence": {
+          "n": 5,
+          "hang": 0,
+          "exact": 0
+        },
+        "continuous": {
+          "n": 8,
+          "hang": 0,
+          "exact": 0
+        },
+        "nothing": {
+          "n": 10,
+          "hang": 0,
+          "exact": 10
+        },
+        "stop-mid-word": {
+          "n": 9,
+          "hang": 0,
+          "exact": 0
+        },
+        "pauses": {
+          "n": 8,
+          "hang": 0,
+          "exact": 0
+        }
+      }
+    }
+  },
+  "ui": {
+    "interactive": 239,
+    "smallTargetsPct": 0,
+    "pillPct": 64,
+    "rounded12Pct": 100,
+    "avgRenderMs": 7.8,
+    "maxRenderMs": 20.3,
+    "consoleErrors": 0
+  },
+  "smooth": {
+    "avgFps": 59,
+    "jankyFrames": 1.5,
+    "worstFrameMs": 83
+  },
+  "sizeKB": 514
+}

@@ -3,14 +3,14 @@ import { parseCapture, classify, TYPE_META, fmtTime, dayLabel, arabicPrayerName,
 import { prayerTimesFor, nextPrayer, PRAYER_KEYS, CITIES, METHODS } from './prayer.js';
 import { buildDay } from './schedule.js';
 import { initNotifications, syncNotifications, onNotificationAction, requestPermission, permissionState, exactAlarmState, testNotification, isNative } from './notify.js';
-import { startDictation, voiceAvailable } from './voice.js';
+import { startDictation, voiceAvailable, speak, stopSpeaking, ttsAvailable } from './voice.js';
 import { azkarFor } from './data/azkar.js';
 import { CATEGORIES, EXERCISES, PROGRAMS, programById, targetLabel, sessionMinutes, programDayFor } from './data/workout.js';
 import { QUESTIONS, QUESTION_CATEGORIES } from './data/questions.js';
 import { playExercise, thumbSvg } from './rig.js';
 import { ICON } from './icons.js';
 
-export const VERSION = '1.5.0';
+export const VERSION = '2.0.0';
 
 // ———————————————————————— أدوات ————————————————————————
 const $ = (s, el = document) => el.querySelector(s);
@@ -141,6 +141,30 @@ function onTime(x) { return minsFromNoon(new Date(x.bed)) <= minsFromNoon(parseT
 const fmtHours = (h) => { const hh = Math.floor(h), mm = Math.round((h - hh) * 60); return `${hh}:${String(mm).padStart(2, '0')}`; };
 
 // ———————————————————————— اليوم ————————————————————————
+/** أهم خطوة جاية دلوقتي: حاجة واحدة بس، بزرار واحد */
+function nextAction(now, s, day, pt, items) {
+  const open = sleepOpen();
+  if (open && now.getHours() >= 3 && now.getHours() < 12) return { icon: ICON.sunrise, label: 'صباح الخير', title: 'صحيت؟ سجّل الصحيان', action: 'wake' };
+  // صلاة دخل وقتها ولسه ما اتعلّمتش (خلال ساعتين)
+  const due = PRAYER_KEYS.filter((k) => pt[k] <= now && now - pt[k] < 2 * 3600000 && !day.prayers?.[k]).pop();
+  if (due) return { icon: ICON.beads, label: `وقت ${arabicPrayerName(due)}`, title: `صليت ${arabicPrayerName(due)}؟`, action: 'toggle-prayer', k: due };
+  const overdue = items.filter((i) => i.type === 'task' && !i.done && i.due && new Date(i.due) < now && !sameDay(new Date(i.due), now));
+  if (overdue.length) return { icon: ICON.tasks, label: 'متأخر', title: overdue.length === 1 ? 'مهمة متأخرة، انقلها للنهارده' : `${plural(overdue.length, '', 'مهمتين متأخرين', 'مهام متأخرة')}، انقلهم للنهارده`, action: 'roll-overdue' };
+  const soon = items.filter((i) => i.type === 'task' && !i.done && i.due && i.hasTime !== false && new Date(i.due) > now && new Date(i.due) - now < 3 * 3600000)
+    .sort((a, b) => new Date(a.due) - new Date(b.due))[0];
+  if (soon) return { icon: ICON.timer, label: `${fmtTime(new Date(soon.due))} · ${countdown(new Date(soon.due) - now)}`, title: soon.text, action: 'edit', id: soon.id };
+  if (now >= addMinutes(pt.fajr, 10) && now.getHours() < 12 && !day.azkarM) return { icon: ICON.sunrise, label: 'خمس دقايق', title: 'أذكار الصباح', action: 'open-azkar', tab: 'morning' };
+  if (now >= addMinutes(pt.asr, 10) && now < pt.isha && !day.azkarE) return { icon: ICON.moon, label: 'قبل المغرب', title: 'أذكار المساء', action: 'open-azkar', tab: 'evening' };
+  const wAt = s.workoutTime && s.workoutTime !== 'asr' ? parseTime(s.workoutTime) : addMinutes(pt.asr, 40);
+  if (!day.workout && now >= wAt && now.getHours() < 22 && !currentWorkout().session.rest) return { icon: ICON.workout, label: `${currentWorkout().minutes} دقيقة`, title: 'تمرين النهارده جاهز', action: 'player-start' };
+  const goal = s.waterGoal || 8;
+  const [ws, we] = [parseTime(s.waterStart || '07:00'), parseTime(s.waterEnd || '20:00')];
+  const expected = now < ws ? 0 : Math.min(goal, Math.ceil(((Math.min(now, we) - ws) / Math.max(1, we - ws)) * goal));
+  if ((day.water || 0) < expected - 1) return { icon: ICON.water, label: `${day.water || 0} من ${goal}`, title: 'اشرب كوباية مية', action: 'water-add' };
+  return null;
+}
+const addMinutes = (d, m) => new Date(d.getTime() + m * 60000);
+
 function viewToday() {
   const now = new Date();
   const s = store.settings();
@@ -151,9 +175,11 @@ function viewToday() {
   const todays = tasksForToday(items, now);
   const top = items.filter((i) => i.type === 'task' && !i.done && i.star).slice(0, 3);
   const rest = todays.filter((i) => !i.star);
+  const overdueN = todays.filter((i) => i.due && new Date(i.due) < now && !sameDay(new Date(i.due), now)).length;
   const score = dayScore(day, s);
   const name = s.name ? '، ' + esc(s.name) : '';
   const dateLine = now.toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'long' }) + ' · ' + hijri(now);
+  const na = nextAction(now, s, day, pt, items);
 
   // التايملاين
   const ev = buildDay(now, s, pt).filter((e) => e.kind !== 'water' && e.kind !== 'prayer');
@@ -161,10 +187,11 @@ function viewToday() {
     .map((i) => ({ kind: 'task', at: new Date(i.due), title: i.text }));
   const tl = [...ev.map((e) => ({ kind: e.kind, at: e.at, title: e.title.replace(/[\s]*[^\s؀-ۿ\w.…]+$/u, '') })), ...timedTasks].sort((a, b) => a.at - b.at);
   let nowMarked = false;
+  let nextTl = null;
   const tlHtml = tl.map((e) => {
     const past = e.at < now;
     let cls = past ? 'past' : '';
-    if (!past && !nowMarked) { cls = 'now'; nowMarked = true; }
+    if (!past && !nowMarked) { cls = 'now'; nowMarked = true; nextTl = e; }
     return `<div class="tl-item ${cls} k-${e.kind}"><span class="tm">${fmtTime(e.at)}</span><i class="dot"></i><span class="ev">${esc(e.title)}</span></div>`;
   }).join('');
 
@@ -175,14 +202,18 @@ function viewToday() {
   const FOOD = [['breakfast', 'فطار صحي'], ['protein', 'بروتين'], ['veg', 'خضار وفاكهة'], ['noSugar', 'من غير سكريات'], ['earlyDinner', 'عشا خفيف بدري']];
   const open = sleepOpen();
   const last = sleepNights(1)[0];
-  const sleepVal = open ? 'صحيت؟' : last ? `${fmtHours(sleepHours(last))}<small> ساعة</small>` : 'سجّل';
-  const sleepSub = open ? 'دوس لما تصحى' : last ? (onTime(last) ? 'نمت في معادك' : 'نمت متأخر') : 'دوس "رايح أنام"';
 
   const streaks = [['prayers', 'الصلاة كاملة'], ['workout', 'تمرين'], ['azkar', 'الأذكار'], ['water', 'المية']]
     .map(([k, l]) => [streak(PRED[k]), l]).filter(([n]) => n > 0);
+  const naAttrs = na ? Object.entries({ k: na.k, id: na.id, tab: na.tab }).filter(([, v]) => v).map(([k, v]) => `data-${k}="${esc(v)}"`).join(' ') : '';
 
   return `
   ${head(`${greeting(now)}${name}`, dateLine, `<button class="icon-btn" data-nav-to="settings" aria-label="الإعدادات">${ICON.gear}</button>`)}
+
+  ${na ? `<button class="now-card" data-action="${na.action}" ${naAttrs}>
+    <span class="nc-ic">${na.icon}</span>
+    <span><span class="nc-l">${esc(na.label)}</span><span class="nc-t">${esc(na.title)}</span></span>
+    <span class="nc-go">${ICON.back}</span></button>` : ''}
 
   <section class="prayer">
     <div class="prayer-top">
@@ -201,14 +232,12 @@ function viewToday() {
   </form>
 
   <section class="sec">
-    ${secTitle('أهم 3 النهارده', top.length ? `${top.length} من 3` : '')}
-    ${top.length ? top.map(rowHtml).join('') : `<p class="muted small" style="margin:0">علّم بالنجمة على أهم 3 مهام. لو خلصتهم بس، يبقى يومك نجح.</p>`}
-  </section>
-
-  <section class="sec">
-    ${secTitle('مهام النهارده', rest.length ? plural(rest.length, 'مهمة', 'مهمتين', 'مهام') : '')}
-    ${rest.length ? rest.slice(0, 7).map(rowHtml).join('') + (rest.length > 7 ? `<button class="link" data-nav-to="tasks">كل المهام (${rest.length})</button>` : '')
-      : `<div class="empty"><b>مفيش مهام تانية</b>دوس المايك وقول اللي في دماغك، وأنا أرتبه.</div>`}
+    ${secTitle('النهارده', overdueN ? `<button class="link" data-action="roll-overdue">انقل ${overdueN} متأخر للنهارده</button>` : top.length ? `<span>★ ${top.length} من 3</span>` : '')}
+    ${top.map(rowHtml).join('')}
+    ${rest.slice(0, 7).map(rowHtml).join('')}
+    ${rest.length > 7 ? `<div style="margin-top:8px"><button class="link" data-nav-to="tasks">كل المهام (${rest.length})</button></div>` : ''}
+    ${!top.length && !rest.length ? `<div class="empty"><b>مفيش مهام النهارده</b>دوس المايك وقول اللي في دماغك، وأنا أرتبه.</div>`
+      : !top.length ? `<p class="faint small" style="margin:8px 4px 0">علّم ★ على أهم 3. لو خلصتهم بس، يبقى يومك نجح.</p>` : ''}
   </section>
 
   <section class="sec">
@@ -228,31 +257,33 @@ function viewToday() {
       <button class="habit ${day.azkarE ? 'ok' : ''}" data-action="open-azkar" data-tab="evening">
         <span class="hl">${ICON.moon} أذكار المساء</span><span class="hv">${day.azkarE ? 'تمت' : 'ابدأ'}</span>
       </button>
-      <button class="habit ${last && !open && onTime(last) ? 'ok' : ''}" data-nav-to="sleep">
-        <span class="hl">${ICON.bed} النوم</span><span class="hv num">${sleepVal}</span><span class="faint small">${sleepSub}</span>
+      <button class="habit ${last && !open && onTime(last) ? 'ok' : ''}" data-action="${open ? 'wake' : 'bed'}">
+        <span class="hl">${open ? ICON.sunrise : ICON.bed} ${open ? 'صحيت؟' : 'النوم'}</span>
+        <span class="hv">${open ? 'سجّل' : last ? `${fmtHours(sleepHours(last))}<small> ساعة</small>` : 'رايح أنام'}</span>
+        <span class="faint small">${open ? `نمت ${fmtTime(new Date(open.bed))}` : `دوس قبل ما تنام · معادك ${fmtTime(parseTime(s.sleepTime))}`}</span>
       </button>
-      <button class="habit" data-action="${open ? 'wake' : 'bed'}">
-        <span class="hl">${open ? ICON.sunrise : ICON.moon} ${open ? 'صحيت' : 'رايح أنام'}</span><span class="hv">${open ? 'سجّل الصحيان' : 'تصبح على خير'}</span>
-        <span class="faint small">معادك ${fmtTime(parseTime(s.sleepTime))}</span>
+      <button class="habit" data-nav-to="sleep">
+        <span class="hl">${ICON.chart} نومك</span><span class="hv">${last ? (onTime(last) ? 'في معادك' : 'متأخر') : '—'}</span>
+        <span class="faint small">آخر 7 ليالي</span>
       </button>
     </div>
-    <div class="faint small" style="margin:16px 0 8px">الأكل النهارده</div>
-    <div class="chips">${FOOD.map(([k, l]) => `<button class="chip ${food[k] ? 'on' : ''}" data-action="toggle-food" data-k="${k}" aria-pressed="${!!food[k]}">${l}</button>`).join('')}</div>
+    <div class="faint small" style="margin:16px 4px 8px">الأكل النهارده</div>
+    <div class="chips">${FOOD.map(([k, l]) => `<button class="chip ${food[k] ? 'on ok' : ''}" data-action="toggle-food" data-k="${k}" aria-pressed="${!!food[k]}">${food[k] ? '✓ ' : ''}${l}</button>`).join('')}</div>
   </section>
 
   <section class="sec band">
     <div class="score-line">
-      <div class="score-big">${score}<small>%</small></div>
+      <div class="ring" style="--p:${score}"><span>${score}<small>%</small></span></div>
       <div style="flex:1"><b>${score >= 80 ? 'يوم ممتاز' : score >= 50 ? 'ماشي كويس، كمّل' : 'لسه بدري، يلا بينا'}</b>
-      <div class="meter" style="margin-top:8px"><i style="width:${score}%"></i></div></div>
+      <div class="faint small">الصلاة، والمية، والأذكار، والتمرين، والأكل</div></div>
     </div>
-    ${streaks.length ? `<div class="streaks" style="margin-top:18px">${streaks.map(([n, l]) => `<div class="streak">${ICON.flame}<b>${n}</b><span>${n === 1 ? 'يوم' : 'أيام'}<br>${l}</span></div>`).join('')}</div>` : ''}
+    ${streaks.length ? `<div class="streaks" style="margin-top:14px">${streaks.map(([n, l]) => `<div class="streak">${ICON.flame}<b>${n}</b><span>${n === 1 ? 'يوم' : 'أيام'} ${l}</span></div>`).join('')}</div>` : ''}
   </section>
 
-  <section class="sec">
-    ${secTitle('خطة اليوم', 'نوم ' + fmtTime(parseTime(s.sleepTime)))}
+  <details class="sec plan" ${ui.planOpen ? 'open' : ''}>
+    <summary data-action="plan-toggle">${secTitle('خطة اليوم', `${nextTl ? `<span>الجاي: ${esc(nextTl.title)} ${fmtTime(nextTl.at)}</span>` : ''}<span class="chev-d">${ICON.back}</span>`)}</summary>
     <div>${tlHtml}</div>
-  </section>`;
+  </details>`;
 }
 
 function rowHtml(it) {
@@ -432,29 +463,37 @@ function startPlayer({ single = null } = {}) {
     const first = blocks.findIndex((_, i) => !done[i]);
     startIdx = first < 0 ? 0 : first;
   }
-  ui.player = { blocks, single, i: startIdx, set: 1, phase: 'work', left: null, paused: false, restNext: false, started: Date.now(), tick: null, lock: null, how: false };
+  ui.player = { blocks, single, i: startIdx, set: 1, phase: 'work', left: null, paused: false, restNext: false, started: Date.now(), tick: null, lock: null, how: false, voice: store.settings().coachVoice !== false };
   enterWork();
   try { navigator.wakeLock?.request('screen').then((l) => { if (ui.player) ui.player.lock = l; else l.release(); }).catch(() => {}); } catch {}
   renderPlayer();
   ui.player.tick = setInterval(playerTick, 1000);
 }
 
+// المدرب الصوتي: بينطق اسم التمرين، والعد، والراحة، عشان متبصش في الموبايل وإنت بتتمرن
+const SAY_NUM = { 3: 'تلاتة', 2: 'اتنين', 1: 'واحد' };
+function coach(text, flush = true) { if (ui.player && ui.player.voice && text) speak(text, { flush, rate: 1.05 }); }
+
 function enterWork() {
   const p = ui.player;
-  const ex = EXERCISES[p.blocks[p.i].id];
+  const bl = p.blocks[p.i];
+  const ex = EXERCISES[bl.id];
   if (ex.kind === 'reps') { p.phase = 'work'; p.left = null; } else { p.phase = 'ready'; p.left = 3; }
+  const setTxt = bl.sets > 1 ? `المجموعة ${p.set} من ${bl.sets}. ` : '';
+  coach(`${ex.name}. ${setTxt}${targetLabel(bl)}${ex.kind === 'reps' ? '' : '. استعد'}`);
 }
 
 function playerNext() {
   const p = ui.player;
   const bl = p.blocks[p.i];
   const ex = EXERCISES[bl.id];
-  if (p.phase === 'ready') { p.phase = 'work'; p.left = workSeconds(bl, ex); return; }
+  if (p.phase === 'ready') { p.phase = 'work'; p.left = workSeconds(bl, ex); coach(ex.kind === 'hold' ? 'ابدأ. اثبت واتنفس' : 'ابدأ'); return; }
   if (p.phase === 'work') {
-    if (p.set < bl.sets) { p.phase = 'rest'; p.left = bl.rest || 15; p.restNext = false; return; }
+    if (p.set < bl.sets) { p.phase = 'rest'; p.left = bl.rest || 15; p.restNext = false; coach(`راحة ${p.left} ثانية`); return; }
     if (!p.single) store.updateDay({ workoutDone: { [p.i]: true } });
     if (p.i + 1 >= p.blocks.length) return playerFinish();
-    p.phase = 'rest'; p.left = Math.min(30, Math.max(10, bl.rest || 0)); p.restNext = true; return;
+    p.phase = 'rest'; p.left = Math.min(30, Math.max(10, bl.rest || 0)); p.restNext = true;
+    coach(`برافو. راحة ${p.left} ثانية. الجاي: ${EXERCISES[p.blocks[p.i + 1].id].name}`); return;
   }
   if (p.phase === 'rest') {
     if (p.restNext) { p.i++; p.set = 1; } else p.set++;
@@ -468,8 +507,8 @@ function playerTick() {
   if (!p || p.paused || p.done || p.left == null) return;
   p.left--;
   const bl = p.blocks[p.i]; const ex = EXERCISES[bl.id];
-  if (p.phase === 'work' && ex.kind === 'hold' && ex.perSide && p.left === bl.target) { vibrate([120, 80, 120]); return renderPlayer(); }
-  if (p.left > 0 && p.left <= 3) vibrate(30);
+  if (p.phase === 'work' && ex.kind === 'hold' && ex.perSide && p.left === bl.target) { vibrate([120, 80, 120]); coach('غيّر الجنب'); return renderPlayer(); }
+  if (p.left > 0 && p.left <= 3) { vibrate(30); if (p.phase !== 'ready') coach(SAY_NUM[p.left]); }
   if (p.left <= 0) { vibrate(220); playerNext(); return renderPlayer(); }
   const c = $('#p-count'); if (c) c.innerHTML = fmtClock(p.left);
 }
@@ -477,6 +516,7 @@ function playerTick() {
 function playerFinish() {
   const p = ui.player;
   p.done = true;
+  coach(p.single ? 'برافو' : 'عاش، التمرين خلص. اشرب مية');
   const minutes = Math.max(1, Math.round((Date.now() - p.started) / 60000));
   if (!p.single) {
     const { program, n } = currentWorkout();
@@ -518,7 +558,8 @@ function renderPlayer() {
     <div class="player-top">
       <button class="icon-btn" data-action="player-close" aria-label="اقفل التمرين">${ICON.close}</button>
       <span class="small muted num">${p.single ? 'تجربة' : `تمرين ${p.i + 1} من ${p.blocks.length}`}</span>
-      <button class="icon-btn" data-action="player-how" aria-label="إزاي">${ICON.info}</button>
+      <span class="pt-mid"><button class="icon-btn" data-action="player-voice" aria-label="${p.voice ? 'اسكّت المدرب' : 'شغّل صوت المدرب'}" aria-pressed="${p.voice}">${p.voice ? ICON.sound : ICON.mute}</button>
+      <button class="icon-btn" data-action="player-how" aria-label="إزاي">${ICON.info}</button></span>
     </div>
     <div class="segs">${segs}</div>
     <div class="stage"><div class="anim" id="p-anim"></div></div>
@@ -540,6 +581,7 @@ function stopPlayer() {
   if (!p) return;
   clearInterval(p.tick);
   try { p.lock && p.lock.release(); } catch {}
+  if (p.voice) stopSpeaking();
   ui.player = null;
 }
 
@@ -556,7 +598,7 @@ function viewMore() {
     ['content', ICON.spark, 'جلسة محتوى', 'سؤال، جاوب بصوتك، يتحفظ فكرة'],
     ['settings', ICON.gear, 'الإعدادات', 'الصلاة، الإشعارات، المواعيد'],
   ];
-  return `${head('المزيد')}<div class="menu" style="border-top:1px solid var(--line)">${items.map(([v, ic, t, d]) => `<button data-nav-to="${v}">${ic}<span><span class="mt">${t}</span><span class="md">${d}</span></span><span class="chev">${ICON.back}</span></button>`).join('')}</div>
+  return `${head('المزيد')}<div class="menu">${items.map(([v, ic, t, d]) => `<button data-nav-to="${v}"><span class="mi">${ic}</span><span><span class="mt">${t}</span><span class="md">${d}</span></span><span class="chev">${ICON.back}</span></button>`).join('')}</div>
   <p class="faint small pad" style="margin-top:22px">Life OS v${VERSION} · مفتوح المصدر · كل بياناتك على الموبايل ده بس.</p>`;
 }
 
@@ -1002,6 +1044,8 @@ function viewSettings() {
     ${sw('notify.review', 'مراجعة اليوم بالليل')}
     ${sw('notify.tasks', 'مواعيد المهام')}
     ${sw('reviewVoice', 'راجع اللي سجلته بالصوت قبل الحفظ', 'لو قفلتها، بيتحفظ على طول')}
+    ${sw('coachVoice', 'المدرب يتكلم في التمرين', 'بيقولك اسم التمرين والعد والراحة')}
+    <button class="btn block" data-action="test-tts" style="margin-top:12px">${ICON.sound} جرّب صوت المدرب</button>
     <button class="btn block" data-action="test-notif" style="margin-top:12px">جرّب إشعار</button>
   </section>
 
@@ -1020,11 +1064,13 @@ async function hydrateSettings() {
   const p = await permissionState();
   const ex = await exactAlarmState();
   const mic = await voiceAvailable();
+  const tts = await ttsAvailable();
   const dot = (ok) => `<span class="dot-s ${ok ? 'ok' : 'bad'}"></span>`;
   box.innerHTML = `${secTitle('الإذونات')}
     <div class="sw-row"><div>${dot(p === 'granted')}الإشعارات</div>${p === 'granted' ? '<span class="muted small">شغالة</span>' : '<button class="btn primary" data-action="perm">فعّل</button>'}</div>
     ${isNative() ? `<div class="sw-row"><div>${dot(ex === 'granted')}المنبهات الدقيقة<div class="faint small">عشان الصلاة تيجي في معادها بالظبط</div></div>${ex === 'granted' ? '<span class="muted small">شغالة</span>' : '<button class="btn" data-action="perm">فعّل</button>'}</div>` : ''}
     <div class="sw-row"><div>${dot(mic)}التسجيل الصوتي${isNative() ? '<div class="faint small">للشغل من غير نت: نزّل "العربية" من إعدادات Google ← التعرف على الكلام بلا إنترنت</div>' : ''}</div><span class="muted small">${mic ? 'متاح' : 'مش متاح هنا'}</span></div>
+    <div class="sw-row"><div>${dot(tts)}صوت المدرب (النطق)${isNative() ? '<div class="faint small">لو مش شغال: إعدادات الموبايل ← تحويل النص لكلام ← نزّل العربي</div>' : ''}</div><span class="muted small">${tts ? 'متاح' : 'مش متاح'}</span></div>
     ${!isNative() ? '<p class="faint small" style="margin:10px 0 0">على المتصفح، التذكيرات بتشتغل طول ما الصفحة مفتوحة بس. نسخة الأندرويد بتشتغل والتطبيق مقفول.</p>' : ''}`;
 }
 
@@ -1038,7 +1084,7 @@ function openSheet(html, { full = false } = {}) {
   $('#backdrop').classList.add('open');
 }
 function closeSheet() {
-  if (ui.rec) { try { ui.rec.session && ui.rec.session.cancel(); } catch {} ui.rec = null; }
+  if (ui.rec) { clearInterval(ui.rec.timer); try { ui.rec.session && ui.rec.session.cancel(); } catch {} ui.rec = null; }
   if (ui.sheetStop) { ui.sheetStop(); ui.sheetStop = null; }
   stopPlayer();
   const sh = $('#sheet');
@@ -1049,44 +1095,85 @@ function closeSheet() {
 const sheetOpen = () => $('#sheet').classList.contains('open');
 
 // ——— التسجيل ———
-async function startCapture({ question = null } = {}) {
-  if (ui.rec) return;
-  if (!(await voiceAvailable())) return openTextCapture(question, 'التسجيل الصوتي مش متاح هنا، اكتب بدل كده.');
-  openSheet(`<div class="rec">${question ? `<div class="q">${esc(question.q)}</div>` : ''}
-    <div class="orb">${ICON.mic}</div>
-    <div class="muted small" id="rec-state">بسمعك…</div>
+// الشاشة: دايرة بتتنفس مع صوتك، وعدّاد، والكلام بيظهر وإنت بتتكلم.
+// "خلصت" دايماً بترجع (أقصى حاجة 2.5 ثانية) حتى لو محرك الكلام علّق.
+const fmtSec = (sec) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+function recSheetHtml(question) {
+  return `<div class="rec" id="rec">${question ? `<div class="q">${esc(question.q)}</div>` : ''}
+    <div class="rec-top"><i class="dot-live"></i><span id="rec-state">بجهّز المايك…</span><span class="timer" id="rec-timer">0:00</span></div>
+    <div class="orb-wrap"><i class="halo h2"></i><i class="halo"></i><div class="orb">${ICON.mic}</div></div>
     <div class="live" id="live"></div>
-    <div class="btn-row"><button class="btn" data-action="rec-cancel">إلغاء</button><button class="btn primary" data-action="rec-stop">${ICON.check} خلصت</button></div></div>`);
-  ui.rec = { question, session: null, text: '' };
+    <div class="rec-actions">
+      <button class="round" data-action="rec-cancel" aria-label="إلغاء">${ICON.close}</button>
+      <button class="btn primary done-btn" data-action="rec-stop" id="rec-done">${ICON.check} خلصت</button>
+      <button class="round" data-action="rec-type" aria-label="اكتب بدل الصوت">${ICON.keyboard}</button>
+    </div>
+    <div class="hint" id="rec-hint">لو سكتّ شوية هفضل سامعك. دوس "خلصت" لما تخلص.</div></div>`;
+}
+const REC_STATE = { listening: 'بسمعك…', speaking: 'بسمعك…', processing: 'بسمعك…', restarting: 'لسه سامعك…', stopped: 'وقف' };
+async function startCapture({ question = null, prefix = '' } = {}) {
+  if (ui.rec) return;
+  stopSpeaking();
+  if (!(await voiceAvailable())) return openTextCapture(question, 'التسجيل الصوتي مش متاح هنا، اكتب بدل كده.', prefix);
+  openSheet(recSheetHtml(question));
+  const rec = ui.rec = { question, prefix, session: null, text: prefix, startedAt: Date.now(), ended: false, timer: null, stopping: false };
+  const setLive = (t) => { const l = $('#live'); if (l) { l.textContent = t; l.scrollTop = l.scrollHeight; } };
+  if (prefix) setLive(prefix);
+  rec.timer = setInterval(() => {
+    if (ui.rec !== rec) return clearInterval(rec.timer);
+    const el = $('#rec-timer'); if (el && !rec.ended) el.textContent = fmtSec(Math.floor((Date.now() - rec.startedAt) / 1000));
+  }, 500);
+  let levelFrame = 0;
   try {
     const session = await startDictation({
-      onText: (t) => { if (ui.rec) { ui.rec.text = t; const l = $('#live'); if (l) { l.textContent = t; l.scrollTop = l.scrollHeight; } } },
-      onState: (st) => { const el = $('#rec-state'); if (el) el.textContent = st === 'started' ? 'بسمعك…' : 'لحظة…'; },
+      onText: (t) => { if (ui.rec !== rec) return; rec.text = (prefix + ' ' + t).trim(); setLive(rec.text); },
+      onState: (st) => { if (ui.rec !== rec || rec.stopping) return; const el = $('#rec-state'); if (el && REC_STATE[st]) el.textContent = REC_STATE[st]; },
+      onLevel: (v) => {
+        if (ui.rec !== rec) return;
+        cancelAnimationFrame(levelFrame);
+        levelFrame = requestAnimationFrame(() => { const r = $('#rec'); if (r) { r.classList.add('has-level'); r.style.setProperty('--lv', v.toFixed(2)); } });
+      },
+      onError: ({ message }) => { if (ui.rec === rec) { const h = $('#rec-hint'); if (h) h.textContent = message; } },
+      onEnded: ({ text, reason }) => {
+        if (ui.rec !== rec || rec.stopping) return;
+        rec.ended = true;
+        if (text) { rec.text = (prefix + ' ' + text).trim(); setLive(rec.text); }
+        const r = $('#rec'); if (r) r.classList.add('ended');
+        const el = $('#rec-state'); if (el) el.textContent = reason === 'background' ? 'وقف لما خرجت من التطبيق' : reason === 'max' ? 'وقف بعد 10 دقايق' : 'المايك وقف';
+        const d = $('#rec-done'); if (d) d.innerHTML = `${ICON.check} ${rec.text ? 'احفظ' : 'قفل'}`;
+        const h = $('#rec-hint'); if (h && reason !== 'error') h.textContent = 'تقدر تحفظ اللي اتقال، أو تقفل وتسجل تاني.';
+      },
     });
-    if (!ui.rec) { session.cancel(); return; }
-    ui.rec.session = session;
+    if (ui.rec !== rec) { session.cancel(); return; }
+    rec.session = session;
   } catch (e) {
+    clearInterval(rec.timer);
+    if (ui.rec !== rec) return; // المستخدم قفل الشاشة قبل ما المايك يشتغل
     ui.rec = null;
-    openTextCapture(question, e.message || 'حصلت مشكلة في المايك');
+    openTextCapture(question, e.message || 'حصلت مشكلة في المايك', prefix);
   }
 }
 async function stopCapture() {
   const rec = ui.rec;
-  if (!rec) return;
+  if (!rec || rec.stopping) return;
+  rec.stopping = true;
   const st = $('#rec-state'); if (st) st.textContent = 'بكتب…';
+  const d = $('#rec-done'); if (d) { d.disabled = true; d.style.opacity = '.6'; }
   let text = rec.text;
-  try { if (rec.session) text = (await rec.session.stop()) || rec.text; } catch {}
+  try { if (rec.session && !rec.ended) { const t = await rec.session.stop(); if (t) text = (rec.prefix + ' ' + t).trim(); } } catch {}
+  clearInterval(rec.timer);
+  if (ui.rec !== rec) return; // اتقفلت من مكان تاني
   ui.rec = null;
   text = (text || '').trim();
-  if (!text) { closeSheet(); toast('ما سمعتش حاجة. جرّب تاني وقرّب الموبايل.'); return; }
+  if (!text) { closeSheet(); toast('ما سمعتش حاجة. قرّب الموبايل وجرّب تاني.'); return; }
   handleCapturedText(text, { source: 'voice', question: rec.question });
 }
-function openTextCapture(question = null, note = '') {
+function openTextCapture(question = null, note = '', prefill = '') {
   openSheet(`<h3>${question ? 'جاوب' : 'سجّل'}</h3>
     ${note ? `<p class="muted small">${esc(note)}</p>` : ''}
     ${question ? `<div class="q-quote">${esc(question.q)}</div>` : ''}
     <form data-form="text-capture">
-      <div class="field"><textarea name="t" placeholder="${question ? 'اكتب إجابتك براحتك…' : 'اكتب أي حاجة، ولو أكتر من حاجة افصل بينهم بسطر جديد'}"></textarea></div>
+      <div class="field"><textarea name="t" placeholder="${question ? 'اكتب إجابتك براحتك…' : 'اكتب أي حاجة، ولو أكتر من حاجة افصل بينهم بسطر جديد'}">${esc(prefill)}</textarea></div>
       <button class="btn primary block">حفظ</button>
     </form>`);
   ui.textQuestion = question;
@@ -1114,11 +1201,12 @@ function renderReview() {
     <p class="muted small" style="margin-top:-6px">دوس على النوع تغيّره، أو عدّل الكلام لو المايك غلط.</p>
     ${items.map((it, i) => `<div class="ri">
       <div class="ri-top"><button class="tag ${it.type}" data-action="review-type" data-i="${i}">${TYPE_META[it.type].label}</button>
-      <button class="icon-btn" data-action="review-del" data-i="${i}" aria-label="شيل" style="width:36px;height:36px">${ICON.close}</button></div>
+      <button class="icon-btn sm" data-action="review-del" data-i="${i}" aria-label="شيل">${ICON.close}</button></div>
       <textarea data-review-text="${i}" rows="2">${esc(it.text)}</textarea>
       <div class="ri-meta">${it.dueLabel ? `<span>${esc(it.dueLabel)}</span>` : ''}${it.amount != null ? `<span>${fmtMoney(it.amount)} · ${esc(it.category || '')}</span>` : ''}</div>
     </div>`).join('')}
-    <div class="btn-row" style="margin-top:14px"><button class="btn" data-action="review-cancel">إلغاء</button><button class="btn primary" data-action="review-save">حفظ${items.length > 1 ? ' الكل' : ''}</button></div>
+    <div class="btn-row" style="margin-top:14px"><button class="btn" data-action="review-more">${ICON.mic} كمّل</button><button class="btn primary" data-action="review-save">${ICON.check} حفظ${items.length > 1 ? ' الكل' : ''}</button></div>
+    <div style="text-align:center;margin-top:8px"><button class="link plain" data-action="review-cancel">إلغاء</button></div>
     <details style="margin-top:12px"><summary class="faint small">الكلام الأصلي</summary><p class="muted small">${esc(ui.reviewRaw)}</p></details>`);
 }
 function saveParsed(items) {
@@ -1183,6 +1271,18 @@ const actions = {
   'capture-voice': () => startCapture(),
   'rec-stop': () => stopCapture(),
   'rec-cancel': () => closeSheet(),
+  'rec-type': () => { const rec = ui.rec; const t = rec ? rec.text : ''; const q = rec ? rec.question : null; closeSheet(); setTimeout(() => openTextCapture(q, '', t), 260); },
+  'review-more': () => { syncReviewText(); const raw = ui.reviewRaw || ''; ui.review = null; closeSheet(); setTimeout(() => startCapture({ prefix: raw }), 260); },
+  'roll-overdue': () => {
+    const now = new Date();
+    const list = store.get().items.filter((i) => i.type === 'task' && !i.done && i.due && new Date(i.due) < now && !sameDay(new Date(i.due), now));
+    if (!list.length) return;
+    const before = list.map((i) => ({ id: i.id, due: i.due, hasTime: i.hasTime, dueLabel: i.dueLabel }));
+    list.forEach((i) => store.updateItem(i.id, { due: new Date(new Date().setHours(23, 0, 0, 0)).toISOString(), hasTime: false, dueLabel: 'النهارده' }));
+    keepScroll(render); resyncSoon();
+    toast(`اتنقل ${plural(list.length, 'مهمة', 'مهمتين', 'مهام')} للنهارده`, () => { before.forEach((b) => store.updateItem(b.id, { due: b.due, hasTime: b.hasTime, dueLabel: b.dueLabel })); keepScroll(render); resyncSoon(); });
+  },
+  'plan-toggle': (el) => { ui.planOpen = !ui.planOpen; const d = el.closest('details'); if (d) d.open = ui.planOpen; },
   'close-sheet': () => closeSheet(),
   'toggle-prayer': (el) => { const k = el.dataset.k; const d = store.day(); store.updateDay({ prayers: { [k]: !d.prayers?.[k] } }); if (!d.prayers?.[k]) vibrate(15); keepScroll(render); },
   'water-add': () => {
@@ -1195,6 +1295,7 @@ const actions = {
   'azkar-tab': (el) => { ui.azkarTab = el.dataset.k; render(); },
   'toggle-done': (el) => {
     const it = store.item(el.dataset.id);
+    if (!it) return;
     store.updateItem(it.id, { done: !it.done, doneAt: !it.done ? new Date().toISOString() : null, star: it.done ? it.star : false });
     keepScroll(render); resyncSoon();
     if (!it.done) { vibrate(20); toast('برافو، خلصت', () => { store.updateItem(it.id, { done: false, doneAt: null, star: it.star }); keepScroll(render); }); }
@@ -1202,6 +1303,7 @@ const actions = {
   },
   'star': (el) => {
     const it = store.item(el.dataset.id);
+    if (!it) return;
     if (!it.star && store.get().items.filter((i) => i.type === 'task' && !i.done && i.star).length >= 3) { toast('خليهم 3 بس عشان تركز. شيل نجمة الأول.'); return; }
     store.updateItem(it.id, { star: !it.star }); keepScroll(render);
   },
@@ -1212,7 +1314,7 @@ const actions = {
     form.querySelector('[data-show="task"]').classList.toggle('hidden', el.dataset.k !== 'task');
     form.querySelector('[data-show="money"]').classList.toggle('hidden', !['expense', 'income'].includes(el.dataset.k));
   },
-  'delete': (el) => { const it = store.item(el.dataset.id); store.removeItem(it.id); closeSheet(); render(); resyncSoon(); toast('اتمسحت', () => { store.restoreItem(it); render(); resyncSoon(); }); },
+  'delete': (el) => { const it = store.item(el.dataset.id); if (!it) return closeSheet(); store.removeItem(it.id); closeSheet(); render(); resyncSoon(); toast('اتمسحت', () => { store.restoreItem(it); render(); resyncSoon(); }); },
   'filter': (el) => { ui.filter = el.dataset.k; render(); },
   'toggle-show-done': () => { ui.showDone = !ui.showDone; keepScroll(render); },
   'review-type': (el) => {
@@ -1256,6 +1358,16 @@ const actions = {
     p.i++; p.set = 1; p.paused = false; enterWork(); renderPlayer();
   },
   'player-prev': () => { const p = ui.player; if (!p) return; p.i = Math.max(0, p.phase === 'rest' || p.set > 1 ? p.i : p.i - 1); p.set = 1; p.paused = false; p.restNext = false; enterWork(); renderPlayer(); },
+  'player-voice': () => {
+    const p = ui.player; if (!p) return;
+    p.voice = !p.voice; store.updateSettings({ coachVoice: p.voice });
+    if (!p.voice) stopSpeaking(); else coach('المدرب معاك');
+    renderPlayer();
+  },
+  'test-tts': async () => {
+    if (!(await ttsAvailable())) return toast('النطق مش متاح. نزّل صوت عربي من إعدادات "تحويل النص لكلام"');
+    speak('أهلاً. أنا المدرب بتاعك. يلا نبدأ');
+  },
   'player-how': () => { const p = ui.player; if (!p) return; p.how = !p.how; $('#sheet .how')?.classList.toggle('hidden', !p.how); },
   // النوم
   'bed': () => { store.mutate((s) => { s.sleep.push({ bed: new Date().toISOString(), wake: null }); if (s.sleep.length > 400) s.sleep.splice(0, s.sleep.length - 400); }); keepScroll(render); toast('تصبح على خير. الموبايل بعيد عن السرير'); },

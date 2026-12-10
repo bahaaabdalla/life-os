@@ -15,7 +15,7 @@ export const DEFAULT_SETTINGS = {
   waterGoal: 8, waterStart: '07:00', waterEnd: '20:00', waterEveryMinutes: 120,
   workoutTime: 'asr', programId: 'posture14', programStart: todayKey(),
   budget: 0,
-  quickCapture: true, reviewVoice: true,
+  quickCapture: true, reviewVoice: true, coachVoice: true,
   currency: 'ج.م',
   notify: { prayer: true, azkar: true, plan: true, review: true, workout: true, nap: true, sleep: true, water: true, tasks: true },
   onboarded: false,

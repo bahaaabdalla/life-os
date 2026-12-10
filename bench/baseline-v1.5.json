@@ -1,0 +1,1 @@
+{"parser":{"dev":{"fully":84.4,"segments":100,"type":86,"amount":76.5,"due":92.3},"holdout":{"fully":77.1,"segments":100,"type":78.4,"amount":62.5,"due":100}},"voice_community_plugin":{"sessions":40,"hangPct":100,"leakedListenersAfter":80},"ui":{"interactive":235,"smallTargetsPct":33.2,"pillPct":34,"rounded12Pct":60,"avgRenderMs":7.4,"maxRenderMs":15.2,"consoleErrors":4}}
