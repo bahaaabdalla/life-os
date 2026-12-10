@@ -126,3 +126,19 @@ test('بنك الأسئلة: IDs فريدة', () => {
   assert.equal(new Set(QUESTIONS.map((q) => q.id)).size, QUESTIONS.length);
   assert.ok(QUESTIONS.length >= 60);
 });
+
+test('صور التمارين الحقيقية: كل صورة ليها تمرين، وملفاتها موجودة وصغيرة', async () => {
+  const { PHOTOS } = await import('../www/js/data/photos.js');
+  const { EXERCISES } = await import('../www/js/data/workout.js');
+  const fs = await import('node:fs');
+  const ids = Object.keys(PHOTOS);
+  assert.ok(ids.length >= 15);
+  for (const id of ids) {
+    assert.ok(EXERCISES[id], `تمرين مش موجود: ${id}`);
+    for (const i of [0, 1]) {
+      const f = new URL(`../www/media/ex/${id}-${i}.webp`, import.meta.url);
+      assert.ok(fs.existsSync(f), `ناقص: ${id}-${i}.webp`);
+      assert.ok(fs.statSync(f).size < 40000, `كبير: ${id}-${i}.webp`);
+    }
+  }
+});

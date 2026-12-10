@@ -7,10 +7,11 @@ import { startDictation, voiceAvailable, speak, stopSpeaking, ttsAvailable } fro
 import { azkarFor } from './data/azkar.js';
 import { CATEGORIES, EXERCISES, PROGRAMS, programById, targetLabel, sessionMinutes, programDayFor } from './data/workout.js';
 import { QUESTIONS, QUESTION_CATEGORIES } from './data/questions.js';
-import { playExercise, thumbSvg } from './rig.js';
+import { showExercise, exerciseThumb } from './media.js';
+import { hasPhoto, PHOTO_SOURCE } from './data/photos.js';
 import { ICON } from './icons.js';
 
-export const VERSION = '2.0.0';
+export const VERSION = '2.1.0';
 
 // ———————————————————————— أدوات ————————————————————————
 const $ = (s, el = document) => el.querySelector(s);
@@ -397,7 +398,7 @@ function workoutToday() {
     ${session.blocks.map((bl, i) => {
       const ex = EXERCISES[bl.id];
       return `<div class="ex-row">
-        <button class="ex-thumb" data-action="ex-info" data-id="${bl.id}" aria-label="${esc(ex.name)}">${thumbSvg({ ...ex.anim, focus: ex.focus })}</button>
+        <button class="ex-thumb" data-action="ex-info" data-id="${bl.id}" aria-label="${esc(ex.name)}">${exerciseThumb(bl.id, ex)}</button>
         <button style="text-align:start" data-action="ex-info" data-id="${bl.id}"><span class="ex-name">${esc(ex.name)}</span><span class="ex-target">${targetLabel(bl)}</span></button>
         <button class="check ${doneMap[i] ? 'on' : ''}" data-action="ex-done" data-i="${i}" aria-label="خلصت التمرين ده" aria-pressed="${!!doneMap[i]}">${ICON.check}</button>
       </div>`;
@@ -415,7 +416,7 @@ function workoutLibrary() {
   <div class="scroller" style="padding-top:14px">${CATEGORIES.map((x) => `<button class="chip ${x.id === cat ? 'on' : ''}" data-action="lib-cat" data-k="${x.id}">${x.name}</button>`).join('')}</div>
   <section class="sec" style="border-top:0;padding-top:10px">
     ${secTitle(esc(c.name), `${list.length} تمارين · ${esc(c.hint)}`)}
-    <div class="lib">${list.map(([id, e]) => `<button data-action="ex-info" data-id="${id}"><span class="ex-thumb">${thumbSvg({ ...e.anim, focus: e.focus })}</span><span>${esc(e.name)}</span></button>`).join('')}</div>
+    <div class="lib">${list.map(([id, e]) => `<button data-action="ex-info" data-id="${id}"><span class="ex-thumb">${exerciseThumb(id, e)}</span><span>${esc(e.name)}</span></button>`).join('')}</div>
   </section>`;
 }
 
@@ -437,6 +438,7 @@ function exerciseSheet(id) {
   openSheet(`
     <div class="player-top"><button class="icon-btn" data-action="close-sheet" aria-label="قفل">${ICON.close}</button><span class="faint small">${esc(ex.en)}</span></div>
     <div class="stage"><div class="anim" id="ex-anim"></div></div>
+    ${hasPhoto(id) ? `<div class="seg media-seg" role="group" aria-label="طريقة العرض"><button class="on" data-action="ex-mode" data-id="${id}" data-mode="photo" aria-pressed="true">صورة حقيقية</button><button data-action="ex-mode" data-id="${id}" data-mode="draw" aria-pressed="false">رسم بالعضلات</button></div>` : ''}
     <div class="p-name">${esc(ex.name)}</div>
     <div class="p-sub">${kindTxt}${ex.perSide ? ' · لكل جنب' : ''} · ${esc((CATEGORIES.find((c) => c.id === ex.cat) || {}).name || '')}</div>
     <div class="how">
@@ -445,7 +447,7 @@ function exerciseSheet(id) {
       <b>ليه</b><p class="muted" style="margin:4px 0 0">${esc(ex.why)}</p>
     </div>
     <div class="btn-row" style="margin-top:18px"><button class="btn primary" data-action="try-ex" data-id="${id}">${ICON.play} جرّبه دلوقتي</button></div>`, { full: true });
-  ui.sheetStop = playExercise($('#ex-anim'), { ...ex.anim, focus: ex.focus });
+  ui.sheetStop = showExercise($('#ex-anim'), id, ex);
 }
 
 // ——— مشغّل التمرين ———
@@ -533,7 +535,7 @@ function renderPlayer() {
   if (p.done) {
     const st = streak(PRED.workout);
     openSheet(`<div class="player" style="justify-content:center;text-align:center">
-      <div style="width:72px;height:72px;margin:0 auto 14px;background:var(--sky);color:#fff;display:grid;place-items:center;border-radius:6px">${ICON.check.replace('<svg', '<svg width="40" height="40"')}</div>
+      <div style="width:72px;height:72px;margin:0 auto 14px;background:var(--sky);color:#fff;display:grid;place-items:center;border-radius:50%">${ICON.check.replace('<svg', '<svg width="40" height="40"')}</div>
       <div class="p-name">${p.single ? 'برافو' : 'عاش، التمرين خلص'}</div>
       <p class="muted">${p.minutes} دقيقة${!p.single && st ? ` · ${st} ${st === 1 ? 'يوم' : 'أيام'} ورا بعض` : ''}</p>
       <p class="faint small">اشرب مية واتمشى دقيقتين قبل ما تقعد.</p>
@@ -542,6 +544,7 @@ function renderPlayer() {
   }
   const showI = p.phase === 'rest' && p.restNext ? p.i + 1 : p.i;
   const bl = p.blocks[showI];
+  const shownId = bl.id;
   const ex = EXERCISES[bl.id];
   const curBl = p.blocks[p.i]; const curEx = EXERCISES[curBl.id];
   let count, phase, main;
@@ -573,7 +576,7 @@ function renderPlayer() {
       <button class="btn ${p.phase === 'work' && curEx.kind === 'reps' ? 'primary' : p.phase === 'work' ? 'sky' : ''}" data-action="player-main">${main}</button>
       <button class="icon-btn" data-action="player-skip" aria-label="التمرين الجاي">${ICON.next}</button>
     </div></div>`, { full: true });
-  ui.sheetStop = playExercise($('#p-anim'), { ...ex.anim, focus: ex.focus }, { paused: p.paused });
+  ui.sheetStop = showExercise($('#p-anim'), shownId, ex, { paused: p.paused });
 }
 
 function stopPlayer() {
@@ -599,7 +602,8 @@ function viewMore() {
     ['settings', ICON.gear, 'الإعدادات', 'الصلاة، الإشعارات، المواعيد'],
   ];
   return `${head('المزيد')}<div class="menu">${items.map(([v, ic, t, d]) => `<button data-nav-to="${v}"><span class="mi">${ic}</span><span><span class="mt">${t}</span><span class="md">${d}</span></span><span class="chev">${ICON.back}</span></button>`).join('')}</div>
-  <p class="faint small pad" style="margin-top:22px">Life OS v${VERSION} · مفتوح المصدر · كل بياناتك على الموبايل ده بس.</p>`;
+  <p class="faint small pad" style="margin-top:22px">Life OS v${VERSION} · مفتوح المصدر · كل بياناتك على الموبايل ده بس.</p>
+  <p class="faint small pad" style="margin-top:6px">صور التمارين: ${PHOTO_SOURCE.name} (${PHOTO_SOURCE.license}).</p>`;
 }
 
 // ——— الأذكار ———
@@ -1333,6 +1337,13 @@ const actions = {
   'w-tab': (el) => { ui.wTab = el.dataset.k; render(); },
   'lib-cat': (el) => { ui.libCat = el.dataset.k; keepScroll(render); },
   'ex-info': (el) => exerciseSheet(el.dataset.id),
+  'ex-mode': (el) => {
+    const id = el.dataset.id; const ex = EXERCISES[id]; const box = $('#ex-anim');
+    if (!ex || !box) return;
+    if (ui.sheetStop) ui.sheetStop();
+    ui.sheetStop = showExercise(box, id, ex, { mode: el.dataset.mode });
+    el.parentElement.querySelectorAll('button').forEach((b) => { const on = b === el; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+  },
   'try-ex': (el) => { const id = el.dataset.id; closeSheet(); setTimeout(() => startPlayer({ single: id }), 60); },
   'ex-done': (el) => { const i = el.dataset.i; const d = store.day(); store.updateDay({ workoutDone: { [i]: !d.workoutDone?.[i] } }); keepScroll(render); },
   'workout-done': () => { const d = store.day(); store.updateDay({ workout: !d.workout }); keepScroll(render); resyncSoon(); if (!d.workout) toast('عاش، يوم كمان في البرنامج'); },

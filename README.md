@@ -21,7 +21,7 @@
 | **أهم 3 النهارده** | علّم بالنجمة على 3 مهام بس، ولو خلصتهم يبقى يومك نجح. |
 | **الصلاة** | مواقيت دقيقة لمدينتك (الافتراضي دمياط، الهيئة المصرية)، وإشعار في كل وقت، وعلامة "صليت". |
 | **الأذكار** | الصباح والمساء بعدّاد لكل ذكر. |
-| **التمرين** | 35 تمرين بأنيميشن متحرك، و6 برامج: تقويم القوام 14 يوم، وقوة من البيت 4 أسابيع، وتحمّل 3 أسابيع، وحركة الصبح 10 دقايق، وبريك المكتب 3 دقايق، وتهدية قبل النوم. فيه مشغّل و**مدرب صوتي** بيقولك اسم التمرين والعدد و"ابدأ" والراحة والتمرين الجاي، فتقدر تتمرن من غير ما تبص على الموبايل. |
+| **التمرين** | 35 تمرين: 15 منهم **بصور حقيقية متحركة** (إطار البداية والنهاية بيتبدّلوا زي GIF)، والباقي برسم متحرك بيوضح العضلة الشغالة، و6 برامج: تقويم القوام 14 يوم، وقوة من البيت 4 أسابيع، وتحمّل 3 أسابيع، وحركة الصبح 10 دقايق، وبريك المكتب 3 دقايق، وتهدية قبل النوم. فيه مشغّل و**مدرب صوتي** بيقولك اسم التمرين والعدد و"ابدأ" والراحة والتمرين الجاي، فتقدر تتمرن من غير ما تبص على الموبايل. |
 | **العادات** | المية بالكوباية، والأكل الصحي، والنوم ("رايح أنام" و"صحيت")، وسلاسل الأيام المتتالية. |
 | **الأهداف** | هدف قريب وهدف طويل المدى. لكل هدف: مبلغ مطلوب و"حوّشت إيه" (بالسالب لو سحبت)، و"حققت إيه" (سجل إنجازات)، ومهام مربوطة، وكام تحوّش في الشهر عشان توصل في المعاد. |
 | **مراجعة الأسبوع** | أرقامك في آخر 7 أيام، و3 أسئلة، وزرار يحوّل أهم 3 حاجات لمهام. |
@@ -65,6 +65,7 @@ npm run build:apk
 |---|---|
 | المدينة وطريقة حساب الصلاة | `www/js/prayer.js` (أو من الإعدادات جوه التطبيق) |
 | المواعيد الافتراضية (نوم، مية، تمرين) | `DEFAULT_SETTINGS` في `www/js/store.js` |
+| صور التمارين الحقيقية | `www/js/data/photos.js` + الصور في `www/media/ex/` (من Free Exercise DB، ملكية عامة) |
 | التمارين والبرامج | `www/js/data/workout.js`: كل تمرين فيه الشرح والغلطات والأنيميشن (أوضاع مفاصل). شوف `www/_dev/gallery.html` |
 | الأذكار | `www/js/data/azkar.js` |
 | أسئلة المحتوى | `www/js/data/questions.js` (أو "أسئلتك الخاصة" جوه التطبيق) |
@@ -82,11 +83,13 @@ www/                 التطبيق نفسه (HTML/CSS/JS من غير framework 
   js/notify.js       الإشعارات (أندرويد + المتصفح)
   js/voice.js        تحويل الصوت لنص + النطق (بمؤقّت أمان ضد التعليق)
   js/rig.js          رسم وتحريك الشخص في التمارين (SVG)
+  js/media.js        بيختار: صورة حقيقية لو موجودة، وإلا الرسم
+  media/ex/          صور التمارين (WebP، حوالي 310 كيلو)
   js/icons.js        الأيقونات
   js/data/           التمارين، البرامج، الأذكار، الأسئلة
 android/             مشروع أندرويد (Capacitor 8) + خدمة زرار الإعدادات السريعة
   .../LifeVoicePlugin.java   إضافة الصوت: تسجيل متواصل + نطق عربي
-tests/               45 اختبار: npm test
+tests/               46 اختبار: npm test
 bench/               البنشماركات (الصوت، فهم الكلام، الواجهة، السلاسة): npm run bench
 docs/                المراجعة، والبنشماركات، وتقرير الاختبار، ورحلة البناء، وخطوات النشر
 ```
@@ -109,13 +112,13 @@ MIT. استخدمه، وعدّله، وانشره، وبيعه لو حبيت.
 - **Voice capture:** Egyptian Arabic speech is split into tasks, ideas, expenses and notes, with due dates.
 - **Prayer & azkar:** prayer times and azkar counters.
 - **Now card:** one clear next action at the top of the home screen.
-- **Workouts:** 35 animated exercises and 6 programs with a guided player and an Arabic voice coach.
+- **Workouts:** 35 exercises (15 with real two-frame photo demos from the public-domain Free Exercise DB, the rest animated) and 6 programs with a guided player and an Arabic voice coach.
 - **Habits:** water, sleep, goals, weekly review and budget.
 
 All data stays on the device.
 
 ```bash
-npm install && npm test            # 45 tests
+npm install && npm test            # 46 tests
 npm run bench                      # voice / parser / UI benchmarks (docs/BENCHMARKS.md)
 npx http-server www -p 5173        # web version
 npm run build:apk                  # debug APK (needs JDK 21 + Android SDK)

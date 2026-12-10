@@ -378,6 +378,19 @@ details.plan[open] > summary { margin-bottom: 8px; }
 .ex-thumb { width: 72px; height: 60px; display: grid; place-items: center; overflow: hidden; border-radius: var(--r-md); background: rgba(196, 223, 241, .5); transition: transform var(--t2) var(--spring); }
 .ex-thumb:active { transform: scale(.95); }
 .ex-thumb svg { width: 100%; height: 100%; }
+.ex-thumb .thumb-photo { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+/* صور التمارين الحقيقية: إطارين بيتبدّلوا (زي GIF بس أخف وأنعم) */
+.exphoto { position: relative; aspect-ratio: 3 / 2; border-radius: var(--r-lg); overflow: hidden; background: var(--surface-2); margin-bottom: 10px; }
+.exphoto img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; user-select: none; -webkit-user-drag: none; }
+.exphoto .b { opacity: 0; will-change: opacity; }
+.exphoto.loop .b { animation: exfade var(--cyc, 2400ms) ease-in-out infinite; }
+.exphoto.once .b { animation: exonce 900ms ease-in-out 600ms forwards; }
+.exphoto.still .b { opacity: 1; }
+@keyframes exfade { 0%, 30% { opacity: 0; } 50%, 80% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes exonce { to { opacity: 1; } }
+.stage:has(.exphoto) { padding: 8px 8px 0; }
+.media-seg { margin: 10px auto 0; max-width: 300px; }
 .ex-name { font-weight: 500; font-size: 15.5px; display: block; color: var(--navy); }
 .ex-target { color: var(--ink-3); font-size: 13px; display: block; }
 .lib { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
